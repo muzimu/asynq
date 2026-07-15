@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/log"
 	"github.com/hibiken/asynq/internal/rdb"
@@ -442,6 +444,12 @@ func NewServer(r RedisConnOpt, cfg Config) *Server {
 // and server configuration
 // Warning: The underlying redis connection pool will not be closed by Asynq, you are responsible for closing it.
 func NewServerFromRedisClient(c redis.UniversalClient, cfg Config) *Server {
+	return NewServerFromRedis(goredis.Wrap(c), cfg)
+}
+
+// NewServerFromRedis returns a new Server that uses the given aredis.Client.
+// Warning: The underlying connection will not be closed by Asynq (sharedConnection=true).
+func NewServerFromRedis(c aredis.Client, cfg Config) *Server {
 	baseCtxFn := cfg.BaseContext
 	if baseCtxFn == nil {
 		baseCtxFn = context.Background

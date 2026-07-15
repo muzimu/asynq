@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hibiken/asynq/aredis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -29,10 +30,15 @@ type PeriodicTaskManagerOpts struct {
 	// Required: must be non nil
 	PeriodicTaskConfigProvider PeriodicTaskConfigProvider
 
-	// Optional: if RedisUniversalClient is nil must be non nil
+	// Optional: if Redis/RedisUniversalClient is nil must be non nil
 	RedisConnOpt RedisConnOpt
 
-	// Optional: if RedisUniversalClient is non nil, RedisConnOpt is ignored.
+	// Optional: preferred injection path for custom drivers (e.g. FkRedis adapter).
+	// When non-nil, RedisConnOpt and RedisUniversalClient are ignored.
+	Redis aredis.Client
+
+	// Optional: if Redis is nil and RedisUniversalClient is non nil, RedisConnOpt is ignored.
+	// Deprecated: prefer Redis with goredis.Wrap or a custom aredis.Client.
 	RedisUniversalClient redis.UniversalClient
 
 	// Optional: scheduler options
@@ -50,13 +56,16 @@ func NewPeriodicTaskManager(opts PeriodicTaskManagerOpts) (*PeriodicTaskManager,
 	if opts.PeriodicTaskConfigProvider == nil {
 		return nil, fmt.Errorf("PeriodicTaskConfigProvider cannot be nil")
 	}
-	if opts.RedisConnOpt == nil && opts.RedisUniversalClient == nil {
-		return nil, fmt.Errorf("RedisConnOpt/RedisUniversalClient cannot be nil")
+	if opts.RedisConnOpt == nil && opts.RedisUniversalClient == nil && opts.Redis == nil {
+		return nil, fmt.Errorf("RedisConnOpt/Redis/RedisUniversalClient cannot be nil")
 	}
 	var scheduler *Scheduler
-	if opts.RedisUniversalClient != nil {
+	switch {
+	case opts.Redis != nil:
+		scheduler = NewSchedulerFromRedis(opts.Redis, opts.SchedulerOpts)
+	case opts.RedisUniversalClient != nil:
 		scheduler = NewSchedulerFromRedisClient(opts.RedisUniversalClient, opts.SchedulerOpts)
-	} else {
+	default:
 		scheduler = NewScheduler(opts.RedisConnOpt, opts.SchedulerOpts)
 	}
 

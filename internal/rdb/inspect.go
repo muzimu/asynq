@@ -13,13 +13,13 @@ import (
 
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/errors"
-	"github.com/redis/go-redis/v9"
+	"github.com/hibiken/asynq/aredis"
 	"github.com/spf13/cast"
 )
 
 // AllQueues returns a list of all queue names.
 func (r *RDB) AllQueues() ([]string, error) {
-	return r.client.SMembers(context.Background(), base.AllQueues).Result()
+	return r.client.SMembers(context.Background(), base.AllQueues)
 }
 
 // Stats represents a state of queues at a certain time.
@@ -93,7 +93,7 @@ type DailyStats struct {
 // --------
 // ARGV[1] -> task key prefix
 // ARGV[2] -> group key prefix
-var currentStatsCmd = redis.NewScript(`
+var currentStatsCmd = aredis.NewScript(`
 local res = {}
 local pendingTaskCount = redis.call("LLEN", KEYS[1])
 table.insert(res, KEYS[1])
@@ -168,7 +168,7 @@ func (r *RDB) CurrentStats(qname string) (*Stats, error) {
 		base.TaskKeyPrefix(qname),
 		base.GroupKeyPrefix(qname),
 	}
-	res, err := currentStatsCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := currentStatsCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return nil, errors.E(op, errors.Unknown, err)
 	}
@@ -259,7 +259,7 @@ func (r *RDB) CurrentStats(qname string) (*Stats, error) {
 // ARGV[2] -> task sample size per redis list/zset (e.g 20)
 // ARGV[3] -> group sample size
 // ARGV[4] -> asynq:{qname}:g: (group key prefix)
-var memoryUsageCmd = redis.NewScript(`
+var memoryUsageCmd = aredis.NewScript(`
 local sample_size = tonumber(ARGV[2])
 if sample_size <= 0 then
     return redis.error_reply("sample size must be a positive number")
@@ -352,7 +352,7 @@ func (r *RDB) memoryUsage(qname string) (int64, error) {
 		groupSampleSize,
 		base.GroupKeyPrefix(qname),
 	}
-	res, err := memoryUsageCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := memoryUsageCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, errors.E(op, errors.Unknown, fmt.Sprintf("redis eval error: %v", err))
 	}
@@ -363,7 +363,7 @@ func (r *RDB) memoryUsage(qname string) (int64, error) {
 	return usg, nil
 }
 
-var historicalStatsCmd = redis.NewScript(`
+var historicalStatsCmd = aredis.NewScript(`
 local res = {}
 for _, key in ipairs(KEYS) do
 	local n = redis.call("GET", key)
@@ -397,7 +397,7 @@ func (r *RDB) HistoricalStats(qname string, n int) ([]*DailyStats, error) {
 		keys = append(keys, base.ProcessedKey(qname, ts))
 		keys = append(keys, base.FailedKey(qname, ts))
 	}
-	res, err := historicalStatsCmd.Run(context.Background(), r.client, keys).Result()
+	res, err := historicalStatsCmd.Run(context.Background(), r.client, keys)
 	if err != nil {
 		return nil, errors.E(op, errors.Unknown, fmt.Sprintf("redis eval error: %v", err))
 	}
@@ -419,7 +419,7 @@ func (r *RDB) HistoricalStats(qname string, n int) ([]*DailyStats, error) {
 
 // RedisInfo returns a map of redis info.
 func (r *RDB) RedisInfo() (map[string]string, error) {
-	res, err := r.client.Info(context.Background()).Result()
+	res, err := r.client.Info(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +428,7 @@ func (r *RDB) RedisInfo() (map[string]string, error) {
 
 // RedisClusterInfo returns a map of redis cluster info.
 func (r *RDB) RedisClusterInfo() (map[string]string, error) {
-	res, err := r.client.ClusterInfo(context.Background()).Result()
+	res, err := r.client.ClusterInfo(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +482,7 @@ func (r *RDB) checkQueueExists(qname string) error {
 // result: result data associated with the task
 //
 // If the task key doesn't exist, it returns error with a message "NOT FOUND"
-var getTaskInfoCmd = redis.NewScript(`
+var getTaskInfoCmd = aredis.NewScript(`
 	if redis.call("EXISTS", KEYS[1]) == 0 then
 		return redis.error_reply("NOT FOUND")
 	end
@@ -508,7 +508,7 @@ func (r *RDB) GetTaskInfo(qname, id string) (*base.TaskInfo, error) {
 		r.clock.Now().Unix(),
 		base.QueueKeyPrefix(qname),
 	}
-	res, err := getTaskInfoCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := getTaskInfoCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		if err.Error() == "NOT FOUND" {
 			return nil, errors.E(op, errors.NotFound, &errors.TaskNotFoundError{Queue: qname, ID: id})
@@ -579,7 +579,7 @@ type GroupStat struct {
 //
 // Time Complexity:
 // O(N) where N being the number of groups in the given queue.
-var groupStatsCmd = redis.NewScript(`
+var groupStatsCmd = aredis.NewScript(`
 local res = {}
 local group_names = redis.call("SMEMBERS", KEYS[1])
 for _, gname in ipairs(group_names) do
@@ -594,7 +594,7 @@ func (r *RDB) GroupStats(qname string) ([]*GroupStat, error) {
 	var op errors.Op = "RDB.GroupStats"
 	keys := []string{base.AllGroups(qname)}
 	argv := []interface{}{base.GroupKeyPrefix(qname)}
-	res, err := groupStatsCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := groupStatsCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return nil, errors.E(op, errors.Unknown, err)
 	}
@@ -668,7 +668,7 @@ func (r *RDB) ListActive(qname string, pgn Pagination) ([]*base.TaskInfo, error)
 // ARGV[1] -> start offset
 // ARGV[2] -> stop offset
 // ARGV[3] -> task key prefix
-var listMessagesCmd = redis.NewScript(`
+var listMessagesCmd = aredis.NewScript(`
 local ids = redis.call("LRange", KEYS[1], ARGV[1], ARGV[2])
 local data = {}
 for _, id in ipairs(ids) do
@@ -696,7 +696,7 @@ func (r *RDB) listMessages(qname string, state base.TaskState, pgn Pagination) (
 	stop := -pgn.start() - 1
 	start := -pgn.stop() - 1
 	res, err := listMessagesCmd.Run(context.Background(), r.client,
-		[]string{key}, start, stop, base.TaskKeyPrefix(qname)).Result()
+		[]string{key}, start, stop, base.TaskKeyPrefix(qname))
 	if err != nil {
 		return nil, errors.E(errors.Unknown, err)
 	}
@@ -819,7 +819,7 @@ func (r *RDB) ListAggregating(qname, gname string, pgn Pagination) ([]*base.Task
 
 // Reports whether a queue with the given name exists.
 func (r *RDB) queueExists(qname string) (bool, error) {
-	return r.client.SIsMember(context.Background(), base.AllQueues, qname).Result()
+	return r.client.SIsMember(context.Background(), base.AllQueues, qname)
 }
 
 // KEYS[1] -> key for ids set (e.g. asynq:{<qname>}:scheduled)
@@ -829,7 +829,7 @@ func (r *RDB) queueExists(qname string) (bool, error) {
 //
 // Returns an array populated with
 // [msg1, score1, result1, msg2, score2, result2, ..., msgN, scoreN, resultN]
-var listZSetEntriesCmd = redis.NewScript(`
+var listZSetEntriesCmd = aredis.NewScript(`
 local data = {}
 local id_score_pairs = redis.call("ZRANGE", KEYS[1], ARGV[1], ARGV[2], "WITHSCORES")
 for i = 1, table.getn(id_score_pairs), 2 do
@@ -848,7 +848,7 @@ return data
 // with the given key.
 func (r *RDB) listZSetEntries(qname string, state base.TaskState, key string, pgn Pagination) ([]*base.TaskInfo, error) {
 	res, err := listZSetEntriesCmd.Run(context.Background(), r.client, []string{key},
-		pgn.start(), pgn.stop(), base.TaskKeyPrefix(qname)).Result()
+		pgn.start(), pgn.stop(), base.TaskKeyPrefix(qname))
 	if err != nil {
 		return nil, errors.E(errors.Unknown, err)
 	}
@@ -949,7 +949,7 @@ func (r *RDB) RunAllArchivedTasks(qname string) (int64, error) {
 //
 // Output:
 // integer: number of tasks scheduled to run
-var runAllAggregatingCmd = redis.NewScript(`
+var runAllAggregatingCmd = aredis.NewScript(`
 local ids = redis.call("ZRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("LPUSH", KEYS[2], id)
@@ -977,7 +977,7 @@ func (r *RDB) RunAllAggregatingTasks(qname, gname string) (int64, error) {
 		base.TaskKeyPrefix(qname),
 		gname,
 	}
-	res, err := runAllAggregatingCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := runAllAggregatingCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, errors.E(op, errors.Internal, err)
 	}
@@ -1006,7 +1006,7 @@ func (r *RDB) RunAllAggregatingTasks(qname, gname string) (int64, error) {
 // Returns -1 if task is in active state.
 // Returns -2 if task is in pending state.
 // Returns error reply if unexpected error occurs.
-var runTaskCmd = redis.NewScript(`
+var runTaskCmd = aredis.NewScript(`
 if redis.call("EXISTS", KEYS[1]) == 0 then
 	return 0
 end
@@ -1055,7 +1055,7 @@ func (r *RDB) RunTask(qname, id string) error {
 		base.QueueKeyPrefix(qname),
 		base.GroupKeyPrefix(qname),
 	}
-	res, err := runTaskCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := runTaskCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return errors.E(op, errors.Unknown, err)
 	}
@@ -1088,7 +1088,7 @@ func (r *RDB) RunTask(qname, id string) error {
 //
 // Output:
 // integer: number of tasks updated to pending state.
-var runAllCmd = redis.NewScript(`
+var runAllCmd = aredis.NewScript(`
 local ids = redis.call("ZRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("LPUSH", KEYS[2], id)
@@ -1108,7 +1108,7 @@ func (r *RDB) runAll(zset, qname string) (int64, error) {
 	argv := []interface{}{
 		base.TaskKeyPrefix(qname),
 	}
-	res, err := runAllCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := runAllCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, err
 	}
@@ -1167,7 +1167,7 @@ func (r *RDB) ArchiveAllScheduledTasks(qname string) (int64, error) {
 //
 // Output:
 // integer: Number of tasks archived
-var archiveAllAggregatingCmd = redis.NewScript(`
+var archiveAllAggregatingCmd = aredis.NewScript(`
 local ids = redis.call("ZRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("ZADD", KEYS[2], ARGV[1], id)
@@ -1201,7 +1201,7 @@ func (r *RDB) ArchiveAllAggregatingTasks(qname, gname string) (int64, error) {
 		base.TaskKeyPrefix(qname),
 		gname,
 	}
-	res, err := archiveAllAggregatingCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := archiveAllAggregatingCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, errors.E(op, errors.Internal, err)
 	}
@@ -1226,7 +1226,7 @@ func (r *RDB) ArchiveAllAggregatingTasks(qname, gname string) (int64, error) {
 //
 // Output:
 // integer: Number of tasks archived
-var archiveAllPendingCmd = redis.NewScript(`
+var archiveAllPendingCmd = aredis.NewScript(`
 local ids = redis.call("LRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("ZADD", KEYS[2], ARGV[1], id)
@@ -1256,7 +1256,7 @@ func (r *RDB) ArchiveAllPendingTasks(qname string) (int64, error) {
 		maxArchiveSize,
 		base.TaskKeyPrefix(qname),
 	}
-	res, err := archiveAllPendingCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := archiveAllPendingCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, errors.E(op, errors.Internal, err)
 	}
@@ -1288,7 +1288,7 @@ func (r *RDB) ArchiveAllPendingTasks(qname string) (int64, error) {
 // Returns -1 if task is already archived.
 // Returns -2 if task is in active state.
 // Returns error reply if unexpected error occurs.
-var archiveTaskCmd = redis.NewScript(`
+var archiveTaskCmd = aredis.NewScript(`
 if redis.call("EXISTS", KEYS[1]) == 0 then
 	return 0
 end
@@ -1348,7 +1348,7 @@ func (r *RDB) ArchiveTask(qname, id string) error {
 		base.QueueKeyPrefix(qname),
 		base.GroupKeyPrefix(qname),
 	}
-	res, err := archiveTaskCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := archiveTaskCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return errors.E(op, errors.Unknown, err)
 	}
@@ -1386,7 +1386,7 @@ func (r *RDB) ArchiveTask(qname, id string) error {
 //
 // Output:
 // integer: number of tasks archived
-var archiveAllCmd = redis.NewScript(`
+var archiveAllCmd = aredis.NewScript(`
 local ids = redis.call("ZRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("ZADD", KEYS[2], ARGV[1], id)
@@ -1413,7 +1413,7 @@ func (r *RDB) archiveAll(src, dst, qname string) (int64, error) {
 		base.TaskKeyPrefix(qname),
 		qname,
 	}
-	res, err := archiveAllCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := archiveAllCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, err
 	}
@@ -1437,7 +1437,7 @@ func (r *RDB) archiveAll(src, dst, qname string) (int64, error) {
 // Returns 1 if task is successfully updated.
 // Returns 0 if task is not found.
 // Returns -1 if task is not in scheduled state.
-var updateTaskPayloadCmd = redis.NewScript(`
+var updateTaskPayloadCmd = aredis.NewScript(`
 -- Check if given taks exists
 if redis.call("EXISTS", KEYS[1]) == 0 then
 	return 0
@@ -1494,7 +1494,7 @@ func (r *RDB) UpdateTaskPayload(qname, id string, payload []byte) error {
 		encoded,
 	}
 
-	res, err := updateTaskPayloadCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := updateTaskPayloadCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return errors.E(op, errors.Unknown, err)
 	}
@@ -1527,7 +1527,7 @@ func (r *RDB) UpdateTaskPayload(qname, id string, payload []byte) error {
 // Returns 1 if task is successfully deleted.
 // Returns 0 if task is not found.
 // Returns -1 if task is in active state.
-var deleteTaskCmd = redis.NewScript(`
+var deleteTaskCmd = aredis.NewScript(`
 if redis.call("EXISTS", KEYS[1]) == 0 then
 	return 0
 end
@@ -1578,7 +1578,7 @@ func (r *RDB) DeleteTask(qname, id string) error {
 		base.QueueKeyPrefix(qname),
 		base.GroupKeyPrefix(qname),
 	}
-	res, err := deleteTaskCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := deleteTaskCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return errors.E(op, errors.Unknown, err)
 	}
@@ -1663,7 +1663,7 @@ func (r *RDB) DeleteAllCompletedTasks(qname string) (int64, error) {
 //
 // Output:
 // integer: number of tasks deleted
-var deleteAllCmd = redis.NewScript(`
+var deleteAllCmd = aredis.NewScript(`
 local ids = redis.call("ZRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	local task_key = ARGV[1] .. id
@@ -1684,7 +1684,7 @@ func (r *RDB) deleteAll(key, qname string) (int64, error) {
 		base.TaskKeyPrefix(qname),
 		qname,
 	}
-	res, err := deleteAllCmd.Run(context.Background(), r.client, []string{key}, argv...).Result()
+	res, err := deleteAllCmd.Run(context.Background(), r.client, []string{key}, argv...)
 	if err != nil {
 		return 0, err
 	}
@@ -1703,7 +1703,7 @@ func (r *RDB) deleteAll(key, qname string) (int64, error) {
 // -------
 // ARGV[1] -> task key prefix
 // ARGV[2] -> group name
-var deleteAllAggregatingCmd = redis.NewScript(`
+var deleteAllAggregatingCmd = aredis.NewScript(`
 local ids = redis.call("ZRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("DEL", ARGV[1] .. id)
@@ -1728,7 +1728,7 @@ func (r *RDB) DeleteAllAggregatingTasks(qname, gname string) (int64, error) {
 		base.TaskKeyPrefix(qname),
 		gname,
 	}
-	res, err := deleteAllAggregatingCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := deleteAllAggregatingCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, errors.E(op, errors.Unknown, err)
 	}
@@ -1748,7 +1748,7 @@ func (r *RDB) DeleteAllAggregatingTasks(qname, gname string) (int64, error) {
 //
 // Output:
 // integer: number of tasks deleted
-var deleteAllPendingCmd = redis.NewScript(`
+var deleteAllPendingCmd = aredis.NewScript(`
 local ids = redis.call("LRANGE", KEYS[1], 0, -1)
 for _, id in ipairs(ids) do
 	redis.call("DEL", ARGV[1] .. id)
@@ -1769,7 +1769,7 @@ func (r *RDB) DeleteAllPendingTasks(qname string) (int64, error) {
 	argv := []interface{}{
 		base.TaskKeyPrefix(qname),
 	}
-	res, err := deleteAllPendingCmd.Run(context.Background(), r.client, keys, argv...).Result()
+	res, err := deleteAllPendingCmd.Run(context.Background(), r.client, keys, argv...)
 	if err != nil {
 		return 0, errors.E(op, errors.Unknown, err)
 	}
@@ -1798,7 +1798,7 @@ func (r *RDB) DeleteAllPendingTasks(qname string) (int64, error) {
 // Numeric code to indicate the status.
 // Returns 1 if successfully removed.
 // Returns -2 if the queue has active tasks.
-var removeQueueForceCmd = redis.NewScript(`
+var removeQueueForceCmd = aredis.NewScript(`
 local active = redis.call("LLEN", KEYS[2])
 if active > 0 then
     return -2
@@ -1858,7 +1858,7 @@ return 1`)
 // Numeric code to indicate the status
 // Returns 1 if successfully removed.
 // Returns -1 if queue is not empty
-var removeQueueCmd = redis.NewScript(`
+var removeQueueCmd = aredis.NewScript(`
 local ids = {}
 for _, id in ipairs(redis.call("LRANGE", KEYS[1], 0, -1)) do
 	table.insert(ids, id)
@@ -1907,7 +1907,7 @@ func (r *RDB) RemoveQueue(qname string, force bool) error {
 	if !exists {
 		return errors.E(op, errors.NotFound, &errors.QueueNotFoundError{Queue: qname})
 	}
-	var script *redis.Script
+	var script *aredis.Script
 	if force {
 		script = removeQueueForceCmd
 	} else {
@@ -1921,7 +1921,7 @@ func (r *RDB) RemoveQueue(qname string, force bool) error {
 		base.ArchivedKey(qname),
 		base.LeaseKey(qname),
 	}
-	res, err := script.Run(context.Background(), r.client, keys, base.TaskKeyPrefix(qname)).Result()
+	res, err := script.Run(context.Background(), r.client, keys, base.TaskKeyPrefix(qname))
 	if err != nil {
 		return errors.E(op, errors.Unknown, err)
 	}
@@ -1931,7 +1931,7 @@ func (r *RDB) RemoveQueue(qname string, force bool) error {
 	}
 	switch n {
 	case 1:
-		if err := r.client.SRem(context.Background(), base.AllQueues, qname).Err(); err != nil {
+		if _, err := r.client.SRem(context.Background(), base.AllQueues, qname); err != nil {
 			return errors.E(op, errors.Unknown, err)
 		}
 		r.queuesPublished.Delete(qname)
@@ -1946,7 +1946,7 @@ func (r *RDB) RemoveQueue(qname string, force bool) error {
 }
 
 // Note: Script also removes stale keys.
-var listServerKeysCmd = redis.NewScript(`
+var listServerKeysCmd = aredis.NewScript(`
 local now = tonumber(ARGV[1])
 local keys = redis.call("ZRANGEBYSCORE", KEYS[1], now, "+inf")
 redis.call("ZREMRANGEBYSCORE", KEYS[1], "-inf", now-1)
@@ -1955,7 +1955,7 @@ return keys`)
 // ListServers returns the list of server info.
 func (r *RDB) ListServers() ([]*base.ServerInfo, error) {
 	now := r.clock.Now()
-	res, err := listServerKeysCmd.Run(context.Background(), r.client, []string{base.AllServers}, now.Unix()).Result()
+	res, err := listServerKeysCmd.Run(context.Background(), r.client, []string{base.AllServers}, now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -1965,7 +1965,7 @@ func (r *RDB) ListServers() ([]*base.ServerInfo, error) {
 	}
 	var servers []*base.ServerInfo
 	for _, key := range keys {
-		data, err := r.client.Get(context.Background(), key).Result()
+		data, err := r.client.Get(context.Background(), key)
 		if err != nil {
 			continue // skip bad data
 		}
@@ -1979,7 +1979,7 @@ func (r *RDB) ListServers() ([]*base.ServerInfo, error) {
 }
 
 // Note: Script also removes stale keys.
-var listWorkersCmd = redis.NewScript(`
+var listWorkersCmd = aredis.NewScript(`
 local now = tonumber(ARGV[1])
 local keys = redis.call("ZRANGEBYSCORE", KEYS[1], now, "+inf")
 redis.call("ZREMRANGEBYSCORE", KEYS[1], "-inf", now-1)
@@ -1989,7 +1989,7 @@ return keys`)
 func (r *RDB) ListWorkers() ([]*base.WorkerInfo, error) {
 	var op errors.Op = "rdb.ListWorkers"
 	now := r.clock.Now()
-	res, err := listWorkersCmd.Run(context.Background(), r.client, []string{base.AllWorkers}, now.Unix()).Result()
+	res, err := listWorkersCmd.Run(context.Background(), r.client, []string{base.AllWorkers}, now.Unix())
 	if err != nil {
 		return nil, errors.E(op, errors.Unknown, err)
 	}
@@ -1999,7 +1999,7 @@ func (r *RDB) ListWorkers() ([]*base.WorkerInfo, error) {
 	}
 	var workers []*base.WorkerInfo
 	for _, key := range keys {
-		data, err := r.client.HVals(context.Background(), key).Result()
+		data, err := r.client.HVals(context.Background(), key)
 		if err != nil {
 			continue // skip bad data
 		}
@@ -2015,7 +2015,7 @@ func (r *RDB) ListWorkers() ([]*base.WorkerInfo, error) {
 }
 
 // Note: Script also removes stale keys.
-var listSchedulerKeysCmd = redis.NewScript(`
+var listSchedulerKeysCmd = aredis.NewScript(`
 local now = tonumber(ARGV[1])
 local keys = redis.call("ZRANGEBYSCORE", KEYS[1], now, "+inf")
 redis.call("ZREMRANGEBYSCORE", KEYS[1], "-inf", now-1)
@@ -2024,7 +2024,7 @@ return keys`)
 // ListSchedulerEntries returns the list of scheduler entries.
 func (r *RDB) ListSchedulerEntries() ([]*base.SchedulerEntry, error) {
 	now := r.clock.Now()
-	res, err := listSchedulerKeysCmd.Run(context.Background(), r.client, []string{base.AllSchedulers}, now.Unix()).Result()
+	res, err := listSchedulerKeysCmd.Run(context.Background(), r.client, []string{base.AllSchedulers}, now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -2034,7 +2034,7 @@ func (r *RDB) ListSchedulerEntries() ([]*base.SchedulerEntry, error) {
 	}
 	var entries []*base.SchedulerEntry
 	for _, key := range keys {
-		data, err := r.client.LRange(context.Background(), key, 0, -1).Result()
+		data, err := r.client.LRange(context.Background(), key, 0, -1)
 		if err != nil {
 			continue // skip bad data
 		}
@@ -2052,7 +2052,7 @@ func (r *RDB) ListSchedulerEntries() ([]*base.SchedulerEntry, error) {
 // ListSchedulerEnqueueEvents returns the list of scheduler enqueue events.
 func (r *RDB) ListSchedulerEnqueueEvents(entryID string, pgn Pagination) ([]*base.SchedulerEnqueueEvent, error) {
 	key := base.SchedulerHistoryKey(entryID)
-	zs, err := r.client.ZRevRangeWithScores(context.Background(), key, pgn.start(), pgn.stop()).Result()
+	zs, err := r.client.ZRevRangeWithScores(context.Background(), key, pgn.start(), pgn.stop())
 	if err != nil {
 		return nil, err
 	}
@@ -2074,7 +2074,7 @@ func (r *RDB) ListSchedulerEnqueueEvents(entryID string, pgn Pagination) ([]*bas
 // Pause pauses processing of tasks from the given queue.
 func (r *RDB) Pause(qname string) error {
 	key := base.PausedKey(qname)
-	ok, err := r.client.SetNX(context.Background(), key, r.clock.Now().Unix(), 0).Result()
+	ok, err := r.client.SetNX(context.Background(), key, r.clock.Now().Unix(), 0)
 	if err != nil {
 		return err
 	}
@@ -2087,7 +2087,7 @@ func (r *RDB) Pause(qname string) error {
 // Unpause resumes processing of tasks from the given queue.
 func (r *RDB) Unpause(qname string) error {
 	key := base.PausedKey(qname)
-	deleted, err := r.client.Del(context.Background(), key).Result()
+	deleted, err := r.client.Del(context.Background(), key)
 	if err != nil {
 		return err
 	}
@@ -2100,16 +2100,16 @@ func (r *RDB) Unpause(qname string) error {
 // ClusterKeySlot returns an integer identifying the hash slot the given queue hashes to.
 func (r *RDB) ClusterKeySlot(qname string) (int64, error) {
 	key := base.PendingKey(qname)
-	return r.client.ClusterKeySlot(context.Background(), key).Result()
+	return r.client.ClusterKeySlot(context.Background(), key)
 }
 
 // ClusterNodes returns a list of nodes the given queue belongs to.
-func (r *RDB) ClusterNodes(qname string) ([]redis.ClusterNode, error) {
+func (r *RDB) ClusterNodes(qname string) ([]aredis.ClusterNode, error) {
 	keyslot, err := r.ClusterKeySlot(qname)
 	if err != nil {
 		return nil, err
 	}
-	clusterSlots, err := r.client.ClusterSlots(context.Background()).Result()
+	clusterSlots, err := r.client.ClusterSlots(context.Background())
 	if err != nil {
 		return nil, err
 	}

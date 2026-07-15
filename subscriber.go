@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hibiken/asynq/aredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/log"
-	"github.com/redis/go-redis/v9"
 )
 
 type subscriber struct {
@@ -54,7 +54,7 @@ func (s *subscriber) start(wg *sync.WaitGroup) {
 	go func() {
 		defer wg.Done()
 		var (
-			pubsub *redis.PubSub
+			pubsub aredis.PubSub
 			err    error
 		)
 		// Try until successfully connect to Redis.

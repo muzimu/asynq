@@ -20,6 +20,7 @@ import (
 	"github.com/fatih/color"
 	"github.com/hibiken/asynq"
 	"github.com/hibiken/asynq/internal/base"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/hibiken/asynq/internal/rdb"
 	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
@@ -379,7 +380,7 @@ func createRDB() *rdb.RDB {
 			TLSConfig: getTLSConfig(),
 		})
 	}
-	return rdb.NewRDB(c)
+	return rdb.NewRDB(goredis.Wrap(c))
 }
 
 // createClient creates a Client instance using flag values and returns it.

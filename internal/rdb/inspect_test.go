@@ -19,7 +19,7 @@ import (
 	"github.com/hibiken/asynq/internal/errors"
 	h "github.com/hibiken/asynq/internal/testutil"
 	"github.com/hibiken/asynq/internal/timeutil"
-	"github.com/redis/go-redis/v9"
+	"github.com/hibiken/asynq/aredis"
 )
 
 func TestAllQueues(t *testing.T) {
@@ -38,7 +38,7 @@ func TestAllQueues(t *testing.T) {
 	for _, tc := range tests {
 		h.FlushDB(t, r.client)
 		for _, qname := range tc.queues {
-			if err := r.client.SAdd(context.Background(), base.AllQueues, qname).Err(); err != nil {
+			if _, err := r.client.SAdd(context.Background(), base.AllQueues, qname); err != nil {
 				t.Fatalf("could not initialize all queue set: %v", err)
 			}
 		}
@@ -73,11 +73,11 @@ func TestCurrentStats(t *testing.T) {
 		allGroups                       map[string][]string
 		pending                         map[string][]string
 		active                          map[string][]string
-		scheduled                       map[string][]redis.Z
-		retry                           map[string][]redis.Z
-		archived                        map[string][]redis.Z
-		completed                       map[string][]redis.Z
-		groups                          map[string][]redis.Z
+		scheduled                       map[string][]aredis.Z
+		retry                           map[string][]aredis.Z
+		archived                        map[string][]aredis.Z
+		completed                       map[string][]aredis.Z
+		groups                          map[string][]aredis.Z
 		processed                       map[string]int
 		failed                          map[string]int
 		processedTotal                  map[string]int
@@ -111,7 +111,7 @@ func TestCurrentStats(t *testing.T) {
 				base.ActiveKey("critical"): {},
 				base.ActiveKey("low"):      {},
 			},
-			scheduled: map[string][]redis.Z{
+			scheduled: map[string][]aredis.Z{
 				base.ScheduledKey("default"): {
 					{Member: m3.ID, Score: float64(now.Add(time.Hour).Unix())},
 					{Member: m4.ID, Score: float64(now.Unix())},
@@ -119,22 +119,22 @@ func TestCurrentStats(t *testing.T) {
 				base.ScheduledKey("critical"): {},
 				base.ScheduledKey("low"):      {},
 			},
-			retry: map[string][]redis.Z{
+			retry: map[string][]aredis.Z{
 				base.RetryKey("default"):  {},
 				base.RetryKey("critical"): {},
 				base.RetryKey("low"):      {},
 			},
-			archived: map[string][]redis.Z{
+			archived: map[string][]aredis.Z{
 				base.ArchivedKey("default"):  {},
 				base.ArchivedKey("critical"): {},
 				base.ArchivedKey("low"):      {},
 			},
-			completed: map[string][]redis.Z{
+			completed: map[string][]aredis.Z{
 				base.CompletedKey("default"):  {},
 				base.CompletedKey("critical"): {},
 				base.CompletedKey("low"):      {},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "sms:user1"): {
 					{Member: m7.ID, Score: float64(now.Add(-3 * time.Second).Unix())},
 				},
@@ -205,7 +205,7 @@ func TestCurrentStats(t *testing.T) {
 				base.ActiveKey("critical"): {},
 				base.ActiveKey("low"):      {},
 			},
-			scheduled: map[string][]redis.Z{
+			scheduled: map[string][]aredis.Z{
 				base.ScheduledKey("default"): {
 					{Member: m3.ID, Score: float64(now.Add(time.Hour).Unix())},
 					{Member: m4.ID, Score: float64(now.Unix())},
@@ -213,17 +213,17 @@ func TestCurrentStats(t *testing.T) {
 				base.ScheduledKey("critical"): {},
 				base.ScheduledKey("low"):      {},
 			},
-			retry: map[string][]redis.Z{
+			retry: map[string][]aredis.Z{
 				base.RetryKey("default"):  {},
 				base.RetryKey("critical"): {},
 				base.RetryKey("low"):      {},
 			},
-			archived: map[string][]redis.Z{
+			archived: map[string][]aredis.Z{
 				base.ArchivedKey("default"):  {},
 				base.ArchivedKey("critical"): {},
 				base.ArchivedKey("low"):      {},
 			},
-			completed: map[string][]redis.Z{
+			completed: map[string][]aredis.Z{
 				base.CompletedKey("default"):  {},
 				base.CompletedKey("critical"): {},
 				base.CompletedKey("low"):      {},
@@ -296,23 +296,23 @@ func TestCurrentStats(t *testing.T) {
 		h.SeedRedisZSets(t, r.client, tc.groups)
 		ctx := context.Background()
 		for qname, n := range tc.processed {
-			r.client.Set(ctx, base.ProcessedKey(qname, now), n, 0)
+			_ = r.client.Set(ctx, base.ProcessedKey(qname, now), n, 0)
 		}
 		for qname, n := range tc.failed {
-			r.client.Set(ctx, base.FailedKey(qname, now), n, 0)
+			_ = r.client.Set(ctx, base.FailedKey(qname, now), n, 0)
 		}
 		for qname, n := range tc.processedTotal {
-			r.client.Set(ctx, base.ProcessedTotalKey(qname), n, 0)
+			_ = r.client.Set(ctx, base.ProcessedTotalKey(qname), n, 0)
 		}
 		for qname, n := range tc.failedTotal {
-			r.client.Set(ctx, base.FailedTotalKey(qname), n, 0)
+			_ = r.client.Set(ctx, base.FailedTotalKey(qname), n, 0)
 		}
 		for qname, enqueueTime := range tc.oldestPendingMessageEnqueueTime {
 			if enqueueTime.IsZero() {
 				continue
 			}
-			oldestPendingMessageID := r.client.LRange(ctx, base.PendingKey(qname), -1, -1).Val()[0] // get the right most msg in the list
-			r.client.HSet(ctx, base.TaskKey(qname, oldestPendingMessageID), "pending_since", enqueueTime.UnixNano())
+			oldestPendingMessageID := func() string { xs, _ := r.client.LRange(ctx, base.PendingKey(qname), -1, -1); return xs[0] }() // get the right most msg in the list
+			_, _ = r.client.HSet(ctx, base.TaskKey(qname, oldestPendingMessageID), "pending_since", enqueueTime.UnixNano())
 		}
 
 		got, err := r.CurrentStats(tc.qname)
@@ -357,14 +357,14 @@ func TestHistoricalStats(t *testing.T) {
 	for _, tc := range tests {
 		h.FlushDB(t, r.client)
 
-		r.client.SAdd(context.Background(), base.AllQueues, tc.qname)
+		_, _ = r.client.SAdd(context.Background(), base.AllQueues, tc.qname)
 		// populate last n days data
 		for i := 0; i < tc.n; i++ {
 			ts := now.Add(-time.Duration(i) * 24 * time.Hour)
 			processedKey := base.ProcessedKey(tc.qname, ts)
 			failedKey := base.FailedKey(tc.qname, ts)
-			r.client.Set(context.Background(), processedKey, (i+1)*1000, 0)
-			r.client.Set(context.Background(), failedKey, (i+1)*10, 0)
+			_ = r.client.Set(context.Background(), processedKey, (i+1)*1000, 0)
+			_ = r.client.Set(context.Background(), failedKey, (i+1)*10, 0)
 		}
 
 		got, err := r.HistoricalStats(tc.qname, tc.n)
@@ -435,7 +435,7 @@ func TestGroupStats(t *testing.T) {
 	fixtures := struct {
 		tasks     []*h.TaskSeedData
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -448,7 +448,7 @@ func TestGroupStats(t *testing.T) {
 			base.AllGroups("default"): {"group1", "group2"},
 			base.AllGroups("custom"):  {"group1"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-10 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
@@ -573,7 +573,7 @@ func TestGetTaskInfo(t *testing.T) {
 	h.SeedAllArchivedQueues(t, r.client, fixtures.archived)
 	h.SeedAllCompletedQueues(t, r.client, fixtures.completed)
 	// Write result data for the completed task.
-	if err := r.client.HSet(context.Background(), base.TaskKey(m6.Queue, m6.ID), "result", "foobar").Err(); err != nil {
+	if _, err := r.client.HSet(context.Background(), base.TaskKey(m6.Queue, m6.ID), "result", "foobar"); err != nil {
 		t.Fatalf("Failed to write result data under task key: %v", err)
 	}
 
@@ -1583,7 +1583,7 @@ func TestListAggregating(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -1596,7 +1596,7 @@ func TestListAggregating(t *testing.T) {
 			base.AllGroups("default"): {"group1", "group2"},
 			base.AllGroups("custom"):  {"group3"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-30 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
@@ -1663,14 +1663,14 @@ func TestListAggregatingPagination(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks:     []*h.TaskSeedData{}, // will be populated below
 		allQueues: []string{"default"},
 		allGroups: map[string][]string{
 			base.AllGroups("default"): {"mygroup"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			groupkey: {}, // will be populated below
 		},
 	}
@@ -1681,7 +1681,7 @@ func TestListAggregatingPagination(t *testing.T) {
 		fxt.tasks = append(fxt.tasks, &h.TaskSeedData{
 			Msg: msg, State: base.TaskStateAggregating,
 		})
-		fxt.groups[groupkey] = append(fxt.groups[groupkey], redis.Z{
+		fxt.groups[groupkey] = append(fxt.groups[groupkey], aredis.Z{
 			Member: msg.ID,
 			Score:  float64(now.Add(-time.Duration(100-i) * time.Second).Unix()),
 		})
@@ -1997,7 +1997,7 @@ func TestRunAggregatingTask(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -2009,7 +2009,7 @@ func TestRunAggregatingTask(t *testing.T) {
 			base.AllGroups("default"): {"group1"},
 			base.AllGroups("custom"):  {"group1"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -2026,7 +2026,7 @@ func TestRunAggregatingTask(t *testing.T) {
 		id            string
 		wantPending   map[string][]string
 		wantAllGroups map[string][]string
-		wantGroups    map[string][]redis.Z
+		wantGroups    map[string][]aredis.Z
 	}{
 		{
 			desc:  "schedules task from a group with multiple tasks",
@@ -2039,7 +2039,7 @@ func TestRunAggregatingTask(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {"group1"},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
 				},
@@ -2059,7 +2059,7 @@ func TestRunAggregatingTask(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -2688,7 +2688,7 @@ func TestRunAllAggregatingTasks(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -2700,7 +2700,7 @@ func TestRunAllAggregatingTasks(t *testing.T) {
 			base.AllGroups("default"): {"group1"},
 			base.AllGroups("custom"):  {"group2"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -2717,7 +2717,7 @@ func TestRunAllAggregatingTasks(t *testing.T) {
 		gname         string
 		want          int64
 		wantPending   map[string][]string
-		wantGroups    map[string][]redis.Z
+		wantGroups    map[string][]aredis.Z
 		wantAllGroups map[string][]string
 	}{
 		{
@@ -2728,7 +2728,7 @@ func TestRunAllAggregatingTasks(t *testing.T) {
 			wantPending: map[string][]string{
 				base.PendingKey("default"): {m1.ID, m2.ID},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {},
 				base.GroupKey("custom", "group2"): {
 					{Member: m3.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
@@ -2747,7 +2747,7 @@ func TestRunAllAggregatingTasks(t *testing.T) {
 			wantPending: map[string][]string{
 				base.PendingKey("custom"): {m3.ID},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -2998,7 +2998,7 @@ func TestArchiveAggregatingTask(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -3010,7 +3010,7 @@ func TestArchiveAggregatingTask(t *testing.T) {
 			base.AllGroups("default"): {"group1"},
 			base.AllGroups("custom"):  {"group1"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -3025,15 +3025,15 @@ func TestArchiveAggregatingTask(t *testing.T) {
 		desc          string
 		qname         string
 		id            string
-		wantArchived  map[string][]redis.Z
+		wantArchived  map[string][]aredis.Z
 		wantAllGroups map[string][]string
-		wantGroups    map[string][]redis.Z
+		wantGroups    map[string][]aredis.Z
 	}{
 		{
 			desc:  "archive task from a group with multiple tasks",
 			qname: "default",
 			id:    m1.ID,
-			wantArchived: map[string][]redis.Z{
+			wantArchived: map[string][]aredis.Z{
 				base.ArchivedKey("default"): {
 					{Member: m1.ID, Score: float64(now.Unix())},
 				},
@@ -3042,7 +3042,7 @@ func TestArchiveAggregatingTask(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {"group1"},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
 				},
@@ -3055,7 +3055,7 @@ func TestArchiveAggregatingTask(t *testing.T) {
 			desc:  "archive task from a group with a single task",
 			qname: "custom",
 			id:    m3.ID,
-			wantArchived: map[string][]redis.Z{
+			wantArchived: map[string][]aredis.Z{
 				base.ArchivedKey("custom"): {
 					{Member: m3.ID, Score: float64(now.Unix())},
 				},
@@ -3064,7 +3064,7 @@ func TestArchiveAggregatingTask(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -3483,7 +3483,7 @@ func TestArchiveAllAggregatingTasks(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -3495,7 +3495,7 @@ func TestArchiveAllAggregatingTasks(t *testing.T) {
 			base.AllGroups("default"): {"group1"},
 			base.AllGroups("custom"):  {"group2"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -3511,8 +3511,8 @@ func TestArchiveAllAggregatingTasks(t *testing.T) {
 		qname         string
 		gname         string
 		want          int64
-		wantArchived  map[string][]redis.Z
-		wantGroups    map[string][]redis.Z
+		wantArchived  map[string][]aredis.Z
+		wantGroups    map[string][]aredis.Z
 		wantAllGroups map[string][]string
 	}{
 		{
@@ -3520,13 +3520,13 @@ func TestArchiveAllAggregatingTasks(t *testing.T) {
 			qname: "default",
 			gname: "group1",
 			want:  2,
-			wantArchived: map[string][]redis.Z{
+			wantArchived: map[string][]aredis.Z{
 				base.ArchivedKey("default"): {
 					{Member: m1.ID, Score: float64(now.Unix())},
 					{Member: m2.ID, Score: float64(now.Unix())},
 				},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {},
 				base.GroupKey("custom", "group2"): {
 					{Member: m3.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
@@ -3542,12 +3542,12 @@ func TestArchiveAllAggregatingTasks(t *testing.T) {
 			qname: "custom",
 			gname: "group2",
 			want:  1,
-			wantArchived: map[string][]redis.Z{
+			wantArchived: map[string][]aredis.Z{
 				base.ArchivedKey("custom"): {
 					{Member: m3.ID, Score: float64(now.Unix())},
 				},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -4122,7 +4122,7 @@ func TestDeleteAggregatingTask(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -4134,7 +4134,7 @@ func TestDeleteAggregatingTask(t *testing.T) {
 			base.AllGroups("default"): {"group1"},
 			base.AllGroups("custom"):  {"group1"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -4150,7 +4150,7 @@ func TestDeleteAggregatingTask(t *testing.T) {
 		qname         string
 		id            string
 		wantAllGroups map[string][]string
-		wantGroups    map[string][]redis.Z
+		wantGroups    map[string][]aredis.Z
 	}{
 		{
 			desc:  "deletes a task from group with multiple tasks",
@@ -4160,7 +4160,7 @@ func TestDeleteAggregatingTask(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {"group1"},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
 				},
@@ -4177,7 +4177,7 @@ func TestDeleteAggregatingTask(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {}, // should be clear out group from all-groups set
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -4310,7 +4310,7 @@ func TestDeleteTaskWithUniqueLock(t *testing.T) {
 			}
 		}
 
-		if r.client.Exists(context.Background(), tc.uniqueKey).Val() != 0 {
+		if func() int64 { n, _ := r.client.Exists(context.Background(), tc.uniqueKey); return n }() != 0 {
 			t.Errorf("Uniqueness lock %q still exists", tc.uniqueKey)
 		}
 	}
@@ -4613,7 +4613,7 @@ func TestDeleteAllArchivedTasksWithUniqueKey(t *testing.T) {
 		}
 
 		for _, uniqueKey := range tc.uniqueKeys {
-			if r.client.Exists(context.Background(), uniqueKey).Val() != 0 {
+			if func() int64 { n, _ := r.client.Exists(context.Background(), uniqueKey); return n }() != 0 {
 				t.Errorf("Uniqueness lock %q still exists", uniqueKey)
 			}
 		}
@@ -4756,7 +4756,7 @@ func TestDeleteAllAggregatingTasks(t *testing.T) {
 		tasks     []*h.TaskSeedData
 		allQueues []string
 		allGroups map[string][]string
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 	}{
 		tasks: []*h.TaskSeedData{
 			{Msg: m1, State: base.TaskStateAggregating},
@@ -4768,7 +4768,7 @@ func TestDeleteAllAggregatingTasks(t *testing.T) {
 			base.AllGroups("default"): {"group1"},
 			base.AllGroups("custom"):  {"group1"},
 		},
-		groups: map[string][]redis.Z{
+		groups: map[string][]aredis.Z{
 			base.GroupKey("default", "group1"): {
 				{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 				{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -4785,7 +4785,7 @@ func TestDeleteAllAggregatingTasks(t *testing.T) {
 		gname         string
 		want          int64
 		wantAllGroups map[string][]string
-		wantGroups    map[string][]redis.Z
+		wantGroups    map[string][]aredis.Z
 	}{
 		{
 			desc:  "default queue group1",
@@ -4796,7 +4796,7 @@ func TestDeleteAllAggregatingTasks(t *testing.T) {
 				base.AllGroups("default"): {},
 				base.AllGroups("custom"):  {"group1"},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): nil,
 				base.GroupKey("custom", "group1"): {
 					{Member: m3.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
@@ -4812,7 +4812,7 @@ func TestDeleteAllAggregatingTasks(t *testing.T) {
 				base.AllGroups("default"): {"group1"},
 				base.AllGroups("custom"):  {},
 			},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "group1"): {
 					{Member: m1.ID, Score: float64(now.Add(-20 * time.Second).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-25 * time.Second).Unix())},
@@ -5013,7 +5013,7 @@ func TestRemoveQueue(t *testing.T) {
 				tc.qname, tc.force, err)
 			continue
 		}
-		if r.client.SIsMember(context.Background(), base.AllQueues, tc.qname).Val() {
+		if func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.qname); return ok }() {
 			t.Errorf("%q is a member of %q", tc.qname, base.AllQueues)
 		}
 
@@ -5026,12 +5026,12 @@ func TestRemoveQueue(t *testing.T) {
 			base.ArchivedKey(tc.qname),
 		}
 		for _, key := range keys {
-			if r.client.Exists(context.Background(), key).Val() != 0 {
+			if n, _ := r.client.Exists(context.Background(), key); n != 0 {
 				t.Errorf("key %q still exists", key)
 			}
 		}
 
-		if n := len(r.client.Keys(context.Background(), base.TaskKeyPrefix(tc.qname)+"*").Val()); n != 0 {
+		if n := func() int { ks, _ := r.client.Keys(context.Background(), base.TaskKeyPrefix(tc.qname)+"*"); return len(ks) }(); n != 0 {
 			t.Errorf("%d keys still exists for tasks", n)
 		}
 	}
@@ -5448,7 +5448,7 @@ func TestRecordSchedulerEnqueueEventTrimsDataSet(t *testing.T) {
 	}
 
 	// Make sure the set is full.
-	if n := r.client.ZCard(context.Background(), key).Val(); n != maxEvents {
+	if n, _ := r.client.ZCard(context.Background(), key); n != maxEvents {
 		t.Fatalf("unexpected number of events; got %d, want %d", n, maxEvents)
 	}
 
@@ -5460,7 +5460,7 @@ func TestRecordSchedulerEnqueueEventTrimsDataSet(t *testing.T) {
 	if err := r.RecordSchedulerEnqueueEvent(entryID, &event); err != nil {
 		t.Fatalf("RecordSchedulerEnqueueEvent failed: %v", err)
 	}
-	if n := r.client.ZCard(context.Background(), key).Val(); n != maxEvents {
+	if n, _ := r.client.ZCard(context.Background(), key); n != maxEvents {
 		t.Fatalf("unexpected number of events; got %d, want %d", n, maxEvents)
 	}
 	events, err := r.ListSchedulerEnqueueEvents(entryID, Pagination{Size: maxEvents})
@@ -5493,7 +5493,7 @@ func TestPause(t *testing.T) {
 			t.Errorf("Pause(%q) returned error: %v", tc.qname, err)
 		}
 		key := base.PausedKey(tc.qname)
-		if r.client.Exists(context.Background(), key).Val() == 0 {
+		if func() int64 { n, _ := r.client.Exists(context.Background(), key); return n }() == 0 {
 			t.Errorf("key %q does not exist", key)
 		}
 	}
@@ -5548,7 +5548,7 @@ func TestUnpause(t *testing.T) {
 			t.Errorf("Unpause(%q) returned error: %v", tc.qname, err)
 		}
 		key := base.PausedKey(tc.qname)
-		if r.client.Exists(context.Background(), key).Val() == 1 {
+		if func() int64 { n, _ := r.client.Exists(context.Background(), key); return n }() == 1 {
 			t.Errorf("key %q exists", key)
 		}
 	}

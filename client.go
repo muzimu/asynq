@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/errors"
 	"github.com/hibiken/asynq/internal/rdb"
@@ -46,6 +48,12 @@ func NewClient(r RedisConnOpt) *Client {
 // NewClientFromRedisClient returns a new instance of Client given a redis.UniversalClient
 // Warning: The underlying redis connection pool will not be closed by Asynq, you are responsible for closing it.
 func NewClientFromRedisClient(c redis.UniversalClient) *Client {
+	return NewClientFromRedis(goredis.Wrap(c))
+}
+
+// NewClientFromRedis returns a new Client that uses the given aredis.Client.
+// Warning: The underlying connection will not be closed by Asynq (sharedConnection=true).
+func NewClientFromRedis(c aredis.Client) *Client {
 	return &Client{broker: rdb.NewRDB(c), sharedConnection: true}
 }
 

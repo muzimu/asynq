@@ -18,7 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/timeutil"
-	"github.com/redis/go-redis/v9"
+	"github.com/hibiken/asynq/aredis"
 )
 
 // EquateInt64Approx returns a Comparer option that treats int64 values
@@ -93,8 +93,8 @@ var SortStringSliceOpt = cmp.Transformer("SortStringSlice", func(in []string) []
 	return out
 })
 
-var SortRedisZSetEntryOpt = cmp.Transformer("SortZSetEntries", func(in []redis.Z) []redis.Z {
-	out := append([]redis.Z(nil), in...) // Copy input to avoid mutating it
+var SortRedisZSetEntryOpt = cmp.Transformer("SortZSetEntries", func(in []aredis.Z) []aredis.Z {
+	out := append([]aredis.Z(nil), in...) // Copy input to avoid mutating it
 	sort.Slice(out, func(i, j int) bool {
 		// TODO: If member is a comparable type (int, string, etc) compare by the member
 		// Use generic comparable type here once update to go1.18
@@ -190,77 +190,65 @@ func MustUnmarshal(tb testing.TB, data string) *base.TaskMessage {
 }
 
 // FlushDB deletes all the keys of the currently selected DB.
-func FlushDB(tb testing.TB, r redis.UniversalClient) {
+func FlushDB(tb testing.TB, r aredis.Client) {
 	tb.Helper()
-	switch r := r.(type) {
-	case *redis.Client:
-		if err := r.FlushDB(context.Background()).Err(); err != nil {
-			tb.Fatal(err)
-		}
-	case *redis.ClusterClient:
-		err := r.ForEachMaster(context.Background(), func(ctx context.Context, c *redis.Client) error {
-			if err := c.FlushAll(ctx).Err(); err != nil {
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			tb.Fatal(err)
-		}
+	// Use EVAL so any aredis.Client implementation can flush without a typed FLUSHDB method.
+	if _, err := r.Eval(context.Background(), `return redis.call("FLUSHDB")`, nil); err != nil {
+		tb.Fatal(err)
 	}
 }
 
 // SeedPendingQueue initializes the specified queue with the given messages.
-func SeedPendingQueue(tb testing.TB, r redis.UniversalClient, msgs []*base.TaskMessage, qname string) {
+func SeedPendingQueue(tb testing.TB, r aredis.Client, msgs []*base.TaskMessage, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisList(tb, r, base.PendingKey(qname), msgs, base.TaskStatePending)
 }
 
 // SeedActiveQueue initializes the active queue with the given messages.
-func SeedActiveQueue(tb testing.TB, r redis.UniversalClient, msgs []*base.TaskMessage, qname string) {
+func SeedActiveQueue(tb testing.TB, r aredis.Client, msgs []*base.TaskMessage, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisList(tb, r, base.ActiveKey(qname), msgs, base.TaskStateActive)
 }
 
 // SeedScheduledQueue initializes the scheduled queue with the given messages.
-func SeedScheduledQueue(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname string) {
+func SeedScheduledQueue(tb testing.TB, r aredis.Client, entries []base.Z, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisZSet(tb, r, base.ScheduledKey(qname), entries, base.TaskStateScheduled)
 }
 
 // SeedRetryQueue initializes the retry queue with the given messages.
-func SeedRetryQueue(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname string) {
+func SeedRetryQueue(tb testing.TB, r aredis.Client, entries []base.Z, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisZSet(tb, r, base.RetryKey(qname), entries, base.TaskStateRetry)
 }
 
 // SeedArchivedQueue initializes the archived queue with the given messages.
-func SeedArchivedQueue(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname string) {
+func SeedArchivedQueue(tb testing.TB, r aredis.Client, entries []base.Z, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisZSet(tb, r, base.ArchivedKey(qname), entries, base.TaskStateArchived)
 }
 
 // SeedLease initializes the lease set with the given entries.
-func SeedLease(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname string) {
+func SeedLease(tb testing.TB, r aredis.Client, entries []base.Z, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisZSet(tb, r, base.LeaseKey(qname), entries, base.TaskStateActive)
 }
 
 // SeedCompletedQueue initializes the completed set with the given entries.
-func SeedCompletedQueue(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname string) {
+func SeedCompletedQueue(tb testing.TB, r aredis.Client, entries []base.Z, qname string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisZSet(tb, r, base.CompletedKey(qname), entries, base.TaskStateCompleted)
 }
 
 // SeedGroup initializes the group with the given entries.
-func SeedGroup(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname, gname string) {
+func SeedGroup(tb testing.TB, r aredis.Client, entries []base.Z, qname, gname string) {
 	tb.Helper()
 	ctx := context.Background()
 	r.SAdd(ctx, base.AllQueues, qname)
@@ -268,7 +256,7 @@ func SeedGroup(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname, 
 	seedRedisZSet(tb, r, base.GroupKey(qname, gname), entries, base.TaskStateAggregating)
 }
 
-func SeedAggregationSet(tb testing.TB, r redis.UniversalClient, entries []base.Z, qname, gname, setID string) {
+func SeedAggregationSet(tb testing.TB, r aredis.Client, entries []base.Z, qname, gname, setID string) {
 	tb.Helper()
 	r.SAdd(context.Background(), base.AllQueues, qname)
 	seedRedisZSet(tb, r, base.AggregationSetKey(qname, gname, setID), entries, base.TaskStateAggregating)
@@ -277,7 +265,7 @@ func SeedAggregationSet(tb testing.TB, r redis.UniversalClient, entries []base.Z
 // SeedAllPendingQueues initializes all of the specified queues with the given messages.
 //
 // pending maps a queue name to a list of messages.
-func SeedAllPendingQueues(tb testing.TB, r redis.UniversalClient, pending map[string][]*base.TaskMessage) {
+func SeedAllPendingQueues(tb testing.TB, r aredis.Client, pending map[string][]*base.TaskMessage) {
 	tb.Helper()
 	for q, msgs := range pending {
 		SeedPendingQueue(tb, r, msgs, q)
@@ -285,7 +273,7 @@ func SeedAllPendingQueues(tb testing.TB, r redis.UniversalClient, pending map[st
 }
 
 // SeedAllActiveQueues initializes all of the specified active queues with the given messages.
-func SeedAllActiveQueues(tb testing.TB, r redis.UniversalClient, active map[string][]*base.TaskMessage) {
+func SeedAllActiveQueues(tb testing.TB, r aredis.Client, active map[string][]*base.TaskMessage) {
 	tb.Helper()
 	for q, msgs := range active {
 		SeedActiveQueue(tb, r, msgs, q)
@@ -293,7 +281,7 @@ func SeedAllActiveQueues(tb testing.TB, r redis.UniversalClient, active map[stri
 }
 
 // SeedAllScheduledQueues initializes all of the specified scheduled queues with the given entries.
-func SeedAllScheduledQueues(tb testing.TB, r redis.UniversalClient, scheduled map[string][]base.Z) {
+func SeedAllScheduledQueues(tb testing.TB, r aredis.Client, scheduled map[string][]base.Z) {
 	tb.Helper()
 	for q, entries := range scheduled {
 		SeedScheduledQueue(tb, r, entries, q)
@@ -301,7 +289,7 @@ func SeedAllScheduledQueues(tb testing.TB, r redis.UniversalClient, scheduled ma
 }
 
 // SeedAllRetryQueues initializes all of the specified retry queues with the given entries.
-func SeedAllRetryQueues(tb testing.TB, r redis.UniversalClient, retry map[string][]base.Z) {
+func SeedAllRetryQueues(tb testing.TB, r aredis.Client, retry map[string][]base.Z) {
 	tb.Helper()
 	for q, entries := range retry {
 		SeedRetryQueue(tb, r, entries, q)
@@ -309,7 +297,7 @@ func SeedAllRetryQueues(tb testing.TB, r redis.UniversalClient, retry map[string
 }
 
 // SeedAllArchivedQueues initializes all of the specified archived queues with the given entries.
-func SeedAllArchivedQueues(tb testing.TB, r redis.UniversalClient, archived map[string][]base.Z) {
+func SeedAllArchivedQueues(tb testing.TB, r aredis.Client, archived map[string][]base.Z) {
 	tb.Helper()
 	for q, entries := range archived {
 		SeedArchivedQueue(tb, r, entries, q)
@@ -317,7 +305,7 @@ func SeedAllArchivedQueues(tb testing.TB, r redis.UniversalClient, archived map[
 }
 
 // SeedAllLease initializes all of the lease sets with the given entries.
-func SeedAllLease(tb testing.TB, r redis.UniversalClient, lease map[string][]base.Z) {
+func SeedAllLease(tb testing.TB, r aredis.Client, lease map[string][]base.Z) {
 	tb.Helper()
 	for q, entries := range lease {
 		SeedLease(tb, r, entries, q)
@@ -325,7 +313,7 @@ func SeedAllLease(tb testing.TB, r redis.UniversalClient, lease map[string][]bas
 }
 
 // SeedAllCompletedQueues initializes all of the completed queues with the given entries.
-func SeedAllCompletedQueues(tb testing.TB, r redis.UniversalClient, completed map[string][]base.Z) {
+func SeedAllCompletedQueues(tb testing.TB, r aredis.Client, completed map[string][]base.Z) {
 	tb.Helper()
 	for q, entries := range completed {
 		SeedCompletedQueue(tb, r, entries, q)
@@ -335,7 +323,7 @@ func SeedAllCompletedQueues(tb testing.TB, r redis.UniversalClient, completed ma
 // SeedAllGroups initializes all groups in all queues.
 // The map maps queue names to group names which maps to a list of task messages and the time it was
 // added to the group.
-func SeedAllGroups(tb testing.TB, r redis.UniversalClient, groups map[string]map[string][]base.Z) {
+func SeedAllGroups(tb testing.TB, r aredis.Client, groups map[string]map[string][]base.Z) {
 	tb.Helper()
 	for qname, g := range groups {
 		for gname, entries := range g {
@@ -344,12 +332,12 @@ func SeedAllGroups(tb testing.TB, r redis.UniversalClient, groups map[string]map
 	}
 }
 
-func seedRedisList(tb testing.TB, c redis.UniversalClient, key string,
+func seedRedisList(tb testing.TB, c aredis.Client, key string,
 	msgs []*base.TaskMessage, state base.TaskState) {
 	tb.Helper()
 	for _, msg := range msgs {
 		encoded := MustMarshal(tb, msg)
-		if err := c.LPush(context.Background(), key, msg.ID).Err(); err != nil {
+		if _, err := c.LPush(context.Background(), key, msg.ID); err != nil {
 			tb.Fatal(err)
 		}
 		taskKey := base.TaskKey(msg.Queue, msg.ID)
@@ -359,11 +347,11 @@ func seedRedisList(tb testing.TB, c redis.UniversalClient, key string,
 			"unique_key": msg.UniqueKey,
 			"group":      msg.GroupKey,
 		}
-		if err := c.HSet(context.Background(), taskKey, data).Err(); err != nil {
+		if _, err := c.HSet(context.Background(), taskKey, data); err != nil {
 			tb.Fatal(err)
 		}
 		if len(msg.UniqueKey) > 0 {
-			err := c.SetNX(context.Background(), msg.UniqueKey, msg.ID, 1*time.Minute).Err()
+			_, err := c.SetNX(context.Background(), msg.UniqueKey, msg.ID, 1*time.Minute)
 			if err != nil {
 				tb.Fatalf("Failed to set unique lock in redis: %v", err)
 			}
@@ -371,14 +359,14 @@ func seedRedisList(tb testing.TB, c redis.UniversalClient, key string,
 	}
 }
 
-func seedRedisZSet(tb testing.TB, c redis.UniversalClient, key string,
+func seedRedisZSet(tb testing.TB, c aredis.Client, key string,
 	items []base.Z, state base.TaskState) {
 	tb.Helper()
 	for _, item := range items {
 		msg := item.Message
 		encoded := MustMarshal(tb, msg)
-		z := redis.Z{Member: msg.ID, Score: float64(item.Score)}
-		if err := c.ZAdd(context.Background(), key, z).Err(); err != nil {
+		z := aredis.Z{Member: msg.ID, Score: float64(item.Score)}
+		if _, err := c.ZAdd(context.Background(), key, z); err != nil {
 			tb.Fatal(err)
 		}
 		taskKey := base.TaskKey(msg.Queue, msg.ID)
@@ -388,11 +376,11 @@ func seedRedisZSet(tb testing.TB, c redis.UniversalClient, key string,
 			"unique_key": msg.UniqueKey,
 			"group":      msg.GroupKey,
 		}
-		if err := c.HSet(context.Background(), taskKey, data).Err(); err != nil {
+		if _, err := c.HSet(context.Background(), taskKey, data); err != nil {
 			tb.Fatal(err)
 		}
 		if len(msg.UniqueKey) > 0 {
-			err := c.SetNX(context.Background(), msg.UniqueKey, msg.ID, 1*time.Minute).Err()
+			_, err := c.SetNX(context.Background(), msg.UniqueKey, msg.ID, 1*time.Minute)
 			if err != nil {
 				tb.Fatalf("Failed to set unique lock in redis: %v", err)
 			}
@@ -402,100 +390,110 @@ func seedRedisZSet(tb testing.TB, c redis.UniversalClient, key string,
 
 // GetPendingMessages returns all pending messages in the given queue.
 // It also asserts the state field of the task.
-func GetPendingMessages(tb testing.TB, r redis.UniversalClient, qname string) []*base.TaskMessage {
+func GetPendingMessages(tb testing.TB, r aredis.Client, qname string) []*base.TaskMessage {
 	tb.Helper()
 	return getMessagesFromList(tb, r, qname, base.PendingKey, base.TaskStatePending)
 }
 
 // GetActiveMessages returns all active messages in the given queue.
 // It also asserts the state field of the task.
-func GetActiveMessages(tb testing.TB, r redis.UniversalClient, qname string) []*base.TaskMessage {
+func GetActiveMessages(tb testing.TB, r aredis.Client, qname string) []*base.TaskMessage {
 	tb.Helper()
 	return getMessagesFromList(tb, r, qname, base.ActiveKey, base.TaskStateActive)
 }
 
 // GetScheduledMessages returns all scheduled task messages in the given queue.
 // It also asserts the state field of the task.
-func GetScheduledMessages(tb testing.TB, r redis.UniversalClient, qname string) []*base.TaskMessage {
+func GetScheduledMessages(tb testing.TB, r aredis.Client, qname string) []*base.TaskMessage {
 	tb.Helper()
 	return getMessagesFromZSet(tb, r, qname, base.ScheduledKey, base.TaskStateScheduled)
 }
 
 // GetRetryMessages returns all retry messages in the given queue.
 // It also asserts the state field of the task.
-func GetRetryMessages(tb testing.TB, r redis.UniversalClient, qname string) []*base.TaskMessage {
+func GetRetryMessages(tb testing.TB, r aredis.Client, qname string) []*base.TaskMessage {
 	tb.Helper()
 	return getMessagesFromZSet(tb, r, qname, base.RetryKey, base.TaskStateRetry)
 }
 
 // GetArchivedMessages returns all archived messages in the given queue.
 // It also asserts the state field of the task.
-func GetArchivedMessages(tb testing.TB, r redis.UniversalClient, qname string) []*base.TaskMessage {
+func GetArchivedMessages(tb testing.TB, r aredis.Client, qname string) []*base.TaskMessage {
 	tb.Helper()
 	return getMessagesFromZSet(tb, r, qname, base.ArchivedKey, base.TaskStateArchived)
 }
 
 // GetCompletedMessages returns all completed task messages in the given queue.
 // It also asserts the state field of the task.
-func GetCompletedMessages(tb testing.TB, r redis.UniversalClient, qname string) []*base.TaskMessage {
+func GetCompletedMessages(tb testing.TB, r aredis.Client, qname string) []*base.TaskMessage {
 	tb.Helper()
 	return getMessagesFromZSet(tb, r, qname, base.CompletedKey, base.TaskStateCompleted)
 }
 
 // GetScheduledEntries returns all scheduled messages and its score in the given queue.
 // It also asserts the state field of the task.
-func GetScheduledEntries(tb testing.TB, r redis.UniversalClient, qname string) []base.Z {
+func GetScheduledEntries(tb testing.TB, r aredis.Client, qname string) []base.Z {
 	tb.Helper()
 	return getMessagesFromZSetWithScores(tb, r, qname, base.ScheduledKey, base.TaskStateScheduled)
 }
 
 // GetRetryEntries returns all retry messages and its score in the given queue.
 // It also asserts the state field of the task.
-func GetRetryEntries(tb testing.TB, r redis.UniversalClient, qname string) []base.Z {
+func GetRetryEntries(tb testing.TB, r aredis.Client, qname string) []base.Z {
 	tb.Helper()
 	return getMessagesFromZSetWithScores(tb, r, qname, base.RetryKey, base.TaskStateRetry)
 }
 
 // GetArchivedEntries returns all archived messages and its score in the given queue.
 // It also asserts the state field of the task.
-func GetArchivedEntries(tb testing.TB, r redis.UniversalClient, qname string) []base.Z {
+func GetArchivedEntries(tb testing.TB, r aredis.Client, qname string) []base.Z {
 	tb.Helper()
 	return getMessagesFromZSetWithScores(tb, r, qname, base.ArchivedKey, base.TaskStateArchived)
 }
 
 // GetLeaseEntries returns all task IDs and its score in the lease set for the given queue.
 // It also asserts the state field of the task.
-func GetLeaseEntries(tb testing.TB, r redis.UniversalClient, qname string) []base.Z {
+func GetLeaseEntries(tb testing.TB, r aredis.Client, qname string) []base.Z {
 	tb.Helper()
 	return getMessagesFromZSetWithScores(tb, r, qname, base.LeaseKey, base.TaskStateActive)
 }
 
 // GetCompletedEntries returns all completed messages and its score in the given queue.
 // It also asserts the state field of the task.
-func GetCompletedEntries(tb testing.TB, r redis.UniversalClient, qname string) []base.Z {
+func GetCompletedEntries(tb testing.TB, r aredis.Client, qname string) []base.Z {
 	tb.Helper()
 	return getMessagesFromZSetWithScores(tb, r, qname, base.CompletedKey, base.TaskStateCompleted)
 }
 
 // GetGroupEntries returns all scheduled messages and its score in the given queue.
 // It also asserts the state field of the task.
-func GetGroupEntries(tb testing.TB, r redis.UniversalClient, qname, groupKey string) []base.Z {
+func GetGroupEntries(tb testing.TB, r aredis.Client, qname, groupKey string) []base.Z {
 	tb.Helper()
 	return getMessagesFromZSetWithScores(tb, r, qname,
 		func(qname string) string { return base.GroupKey(qname, groupKey) }, base.TaskStateAggregating)
 }
 
 // Retrieves all messages stored under `keyFn(qname)` key in redis list.
-func getMessagesFromList(tb testing.TB, r redis.UniversalClient, qname string,
+func getMessagesFromList(tb testing.TB, r aredis.Client, qname string,
 	keyFn func(qname string) string, state base.TaskState) []*base.TaskMessage {
 	tb.Helper()
-	ids := r.LRange(context.Background(), keyFn(qname), 0, -1).Val()
+	ids, err := r.LRange(context.Background(), keyFn(qname), 0, -1)
+	if err != nil {
+		tb.Fatal(err)
+	}
 	var msgs []*base.TaskMessage
 	for _, id := range ids {
 		taskKey := base.TaskKey(qname, id)
-		data := r.HGet(context.Background(), taskKey, "msg").Val()
+		data, err := r.HGet(context.Background(), taskKey, "msg")
+		if err != nil {
+			tb.Fatal(err)
+		}
 		msgs = append(msgs, MustUnmarshal(tb, data))
-		if gotState := r.HGet(context.Background(), taskKey, "state").Val(); gotState != state.String() {
+		gotState, err := r.HGet(context.Background(), taskKey, "state")
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if gotState != state.String() {
 			tb.Errorf("task (id=%q) is in %q state, want %v", id, gotState, state)
 		}
 	}
@@ -503,16 +501,26 @@ func getMessagesFromList(tb testing.TB, r redis.UniversalClient, qname string,
 }
 
 // Retrieves all messages stored under `keyFn(qname)` key in redis zset (sorted-set).
-func getMessagesFromZSet(tb testing.TB, r redis.UniversalClient, qname string,
+func getMessagesFromZSet(tb testing.TB, r aredis.Client, qname string,
 	keyFn func(qname string) string, state base.TaskState) []*base.TaskMessage {
 	tb.Helper()
-	ids := r.ZRange(context.Background(), keyFn(qname), 0, -1).Val()
+	ids, err := r.ZRange(context.Background(), keyFn(qname), 0, -1)
+	if err != nil {
+		tb.Fatal(err)
+	}
 	var msgs []*base.TaskMessage
 	for _, id := range ids {
 		taskKey := base.TaskKey(qname, id)
-		msg := r.HGet(context.Background(), taskKey, "msg").Val()
+		msg, err := r.HGet(context.Background(), taskKey, "msg")
+		if err != nil {
+			tb.Fatal(err)
+		}
 		msgs = append(msgs, MustUnmarshal(tb, msg))
-		if gotState := r.HGet(context.Background(), taskKey, "state").Val(); gotState != state.String() {
+		gotState, err := r.HGet(context.Background(), taskKey, "state")
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if gotState != state.String() {
 			tb.Errorf("task (id=%q) is in %q state, want %v", id, gotState, state)
 		}
 	}
@@ -520,17 +528,27 @@ func getMessagesFromZSet(tb testing.TB, r redis.UniversalClient, qname string,
 }
 
 // Retrieves all messages along with their scores stored under `keyFn(qname)` key in redis zset (sorted-set).
-func getMessagesFromZSetWithScores(tb testing.TB, r redis.UniversalClient,
+func getMessagesFromZSetWithScores(tb testing.TB, r aredis.Client,
 	qname string, keyFn func(qname string) string, state base.TaskState) []base.Z {
 	tb.Helper()
-	zs := r.ZRangeWithScores(context.Background(), keyFn(qname), 0, -1).Val()
+	zs, err := r.ZRangeWithScores(context.Background(), keyFn(qname), 0, -1)
+	if err != nil {
+		tb.Fatal(err)
+	}
 	var res []base.Z
 	for _, z := range zs {
 		taskID := z.Member.(string)
 		taskKey := base.TaskKey(qname, taskID)
-		msg := r.HGet(context.Background(), taskKey, "msg").Val()
+		msg, err := r.HGet(context.Background(), taskKey, "msg")
+		if err != nil {
+			tb.Fatal(err)
+		}
 		res = append(res, base.Z{Message: MustUnmarshal(tb, msg), Score: int64(z.Score)})
-		if gotState := r.HGet(context.Background(), taskKey, "state").Val(); gotState != state.String() {
+		gotState, err := r.HGet(context.Background(), taskKey, "state")
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if gotState != state.String() {
 			tb.Errorf("task (id=%q) is in %q state, want %v", taskID, gotState, state)
 		}
 	}
@@ -544,7 +562,7 @@ type TaskSeedData struct {
 	PendingSince time.Time
 }
 
-func SeedTasks(tb testing.TB, r redis.UniversalClient, taskData []*TaskSeedData) {
+func SeedTasks(tb testing.TB, r aredis.Client, taskData []*TaskSeedData) {
 	for _, data := range taskData {
 		msg := data.Msg
 		ctx := context.Background()
@@ -558,11 +576,11 @@ func SeedTasks(tb testing.TB, r redis.UniversalClient, taskData []*TaskSeedData)
 		if !data.PendingSince.IsZero() {
 			v["pending_since"] = data.PendingSince.Unix()
 		}
-		if err := r.HSet(ctx, key, v).Err(); err != nil {
+		if _, err := r.HSet(ctx, key, v); err != nil {
 			tb.Fatalf("Failed to write task data in redis: %v", err)
 		}
 		if len(msg.UniqueKey) > 0 {
-			err := r.SetNX(ctx, msg.UniqueKey, msg.ID, 1*time.Minute).Err()
+			_, err := r.SetNX(ctx, msg.UniqueKey, msg.ID, 1*time.Minute)
 			if err != nil {
 				tb.Fatalf("Failed to set unique lock in redis: %v", err)
 			}
@@ -570,44 +588,44 @@ func SeedTasks(tb testing.TB, r redis.UniversalClient, taskData []*TaskSeedData)
 	}
 }
 
-func SeedRedisZSets(tb testing.TB, r redis.UniversalClient, zsets map[string][]redis.Z) {
+func SeedRedisZSets(tb testing.TB, r aredis.Client, zsets map[string][]aredis.Z) {
 	for key, zs := range zsets {
 		// FIXME: How come we can't simply do ZAdd(ctx, key, zs...) here?
 		for _, z := range zs {
-			if err := r.ZAdd(context.Background(), key, z).Err(); err != nil {
+			if _, err := r.ZAdd(context.Background(), key, z); err != nil {
 				tb.Fatalf("Failed to seed zset (key=%q): %v", key, err)
 			}
 		}
 	}
 }
 
-func SeedRedisSets(tb testing.TB, r redis.UniversalClient, sets map[string][]string) {
+func SeedRedisSets(tb testing.TB, r aredis.Client, sets map[string][]string) {
 	for key, set := range sets {
 		SeedRedisSet(tb, r, key, set)
 	}
 }
 
-func SeedRedisSet(tb testing.TB, r redis.UniversalClient, key string, members []string) {
+func SeedRedisSet(tb testing.TB, r aredis.Client, key string, members []string) {
 	for _, mem := range members {
-		if err := r.SAdd(context.Background(), key, mem).Err(); err != nil {
+		if _, err := r.SAdd(context.Background(), key, mem); err != nil {
 			tb.Fatalf("Failed to seed set (key=%q): %v", key, err)
 		}
 	}
 }
 
-func SeedRedisLists(tb testing.TB, r redis.UniversalClient, lists map[string][]string) {
+func SeedRedisLists(tb testing.TB, r aredis.Client, lists map[string][]string) {
 	for key, vals := range lists {
 		for _, v := range vals {
-			if err := r.LPush(context.Background(), key, v).Err(); err != nil {
+			if _, err := r.LPush(context.Background(), key, v); err != nil {
 				tb.Fatalf("Failed to seed list (key=%q): %v", key, err)
 			}
 		}
 	}
 }
 
-func AssertRedisLists(t *testing.T, r redis.UniversalClient, wantLists map[string][]string) {
+func AssertRedisLists(t *testing.T, r aredis.Client, wantLists map[string][]string) {
 	for key, want := range wantLists {
-		got, err := r.LRange(context.Background(), key, 0, -1).Result()
+		got, err := r.LRange(context.Background(), key, 0, -1)
 		if err != nil {
 			t.Fatalf("Failed to read list (key=%q): %v", key, err)
 		}
@@ -617,9 +635,9 @@ func AssertRedisLists(t *testing.T, r redis.UniversalClient, wantLists map[strin
 	}
 }
 
-func AssertRedisSets(t *testing.T, r redis.UniversalClient, wantSets map[string][]string) {
+func AssertRedisSets(t *testing.T, r aredis.Client, wantSets map[string][]string) {
 	for key, want := range wantSets {
-		got, err := r.SMembers(context.Background(), key).Result()
+		got, err := r.SMembers(context.Background(), key)
 		if err != nil {
 			t.Fatalf("Failed to read set (key=%q): %v", key, err)
 		}
@@ -629,9 +647,9 @@ func AssertRedisSets(t *testing.T, r redis.UniversalClient, wantSets map[string]
 	}
 }
 
-func AssertRedisZSets(t *testing.T, r redis.UniversalClient, wantZSets map[string][]redis.Z) {
+func AssertRedisZSets(t *testing.T, r aredis.Client, wantZSets map[string][]aredis.Z) {
 	for key, want := range wantZSets {
-		got, err := r.ZRangeWithScores(context.Background(), key, 0, -1).Result()
+		got, err := r.ZRangeWithScores(context.Background(), key, 0, -1)
 		if err != nil {
 			t.Fatalf("Failed to read zset (key=%q): %v", key, err)
 		}

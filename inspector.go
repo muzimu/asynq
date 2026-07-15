@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/errors"
 	"github.com/hibiken/asynq/internal/rdb"
@@ -40,6 +42,12 @@ func NewInspector(r RedisConnOpt) *Inspector {
 // NewInspectorFromRedisClient returns a new instance of Inspector given a redis.UniversalClient
 // Warning: The underlying redis connection pool will not be closed by Asynq, you are responsible for closing it.
 func NewInspectorFromRedisClient(c redis.UniversalClient) *Inspector {
+	return NewInspectorFromRedis(goredis.Wrap(c))
+}
+
+// NewInspectorFromRedis returns a new Inspector that uses the given aredis.Client.
+// Warning: The underlying connection will not be closed by Asynq (sharedConnection=true).
+func NewInspectorFromRedis(c aredis.Client) *Inspector {
 	return &Inspector{
 		rdb:              rdb.NewRDB(c),
 		sharedConnection: true,

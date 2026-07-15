@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/log"
 	"github.com/hibiken/asynq/internal/rdb"
@@ -51,18 +53,13 @@ const defaultHeartbeatInterval = 10 * time.Second
 // NewScheduler returns a new Scheduler instance given the redis connection option.
 // The parameter opts is optional, defaults will be used if opts is set to nil
 func NewScheduler(r RedisConnOpt, opts *SchedulerOpts) *Scheduler {
-	scheduler := newScheduler(opts)
-
 	redisClient, ok := r.MakeRedisClient().(redis.UniversalClient)
 	if !ok {
 		panic(fmt.Sprintf("asynq: unsupported RedisConnOpt type %T", r))
 	}
-
-	rdb := rdb.NewRDB(redisClient)
-
-	scheduler.rdb = rdb
-	scheduler.client = &Client{broker: rdb, sharedConnection: false}
-
+	scheduler := NewSchedulerFromRedis(goredis.Wrap(redisClient), opts)
+	// Own the connection created from RedisConnOpt.
+	scheduler.client.sharedConnection = false
 	return scheduler
 }
 
@@ -70,11 +67,17 @@ func NewScheduler(r RedisConnOpt, opts *SchedulerOpts) *Scheduler {
 // The parameter opts is optional, defaults will be used if opts is set to nil.
 // Warning: The underlying redis connection pool will not be closed by Asynq, you are responsible for closing it.
 func NewSchedulerFromRedisClient(c redis.UniversalClient, opts *SchedulerOpts) *Scheduler {
+	return NewSchedulerFromRedis(goredis.Wrap(c), opts)
+}
+
+// NewSchedulerFromRedis returns a new Scheduler that uses the given aredis.Client.
+// The parameter opts is optional, defaults will be used if opts is set to nil.
+// Warning: The underlying connection will not be closed by Asynq (shared client).
+func NewSchedulerFromRedis(c aredis.Client, opts *SchedulerOpts) *Scheduler {
 	scheduler := newScheduler(opts)
-
-	scheduler.rdb = rdb.NewRDB(c)
-	scheduler.client = NewClientFromRedisClient(c)
-
+	ar := rdb.NewRDB(c)
+	scheduler.rdb = ar
+	scheduler.client = NewClientFromRedis(c)
 	return scheduler
 }
 

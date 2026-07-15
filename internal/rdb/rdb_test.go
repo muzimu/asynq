@@ -22,6 +22,8 @@ import (
 	"github.com/hibiken/asynq/internal/errors"
 	h "github.com/hibiken/asynq/internal/testutil"
 	"github.com/hibiken/asynq/internal/timeutil"
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -43,22 +45,24 @@ func init() {
 
 func setup(tb testing.TB) (r *RDB) {
 	tb.Helper()
+	var rc redis.UniversalClient
 	if useRedisCluster {
 		addrs := strings.Split(redisClusterAddrs, ",")
 		if len(addrs) == 0 {
 			tb.Fatal("No redis cluster addresses provided. Please set addresses using --redis_cluster_addrs flag.")
 		}
-		r = NewRDB(redis.NewClusterClient(&redis.ClusterOptions{
+		rc = redis.NewClusterClient(&redis.ClusterOptions{
 			Addrs: addrs,
-		}))
+		})
 	} else {
-		r = NewRDB(redis.NewClient(&redis.Options{
+		rc = redis.NewClient(&redis.Options{
 			Addr: redisAddr,
 			DB:   redisDB,
-		}))
+		})
 	}
+	r = NewRDB(goredis.Wrap(rc))
 	// Start each test with a clean slate.
-	h.FlushDB(tb, r.client)
+	h.FlushDB(tb, r.Client())
 	return r
 }
 
@@ -91,7 +95,7 @@ func TestEnqueue(t *testing.T) {
 
 		// Check Pending list has task ID.
 		pendingKey := base.PendingKey(tc.msg.Queue)
-		pendingIDs := r.client.LRange(context.Background(), pendingKey, 0, -1).Val()
+		pendingIDs, _ := r.client.LRange(context.Background(), pendingKey, 0, -1)
 		if n := len(pendingIDs); n != 1 {
 			t.Errorf("Redis LIST %q contains %d IDs, want 1", pendingKey, n)
 			continue
@@ -103,22 +107,22 @@ func TestEnqueue(t *testing.T) {
 
 		// Check the value under the task key.
 		taskKey := base.TaskKey(tc.msg.Queue, tc.msg.ID)
-		encoded := r.client.HGet(context.Background(), taskKey, "msg").Val() // "msg" field
+		encoded, _ := r.client.HGet(context.Background(), taskKey, "msg") // "msg" field
 		decoded := h.MustUnmarshal(t, encoded)
 		if diff := cmp.Diff(tc.msg, decoded); diff != "" {
 			t.Errorf("persisted message was %v, want %v; (-want, +got)\n%s", decoded, tc.msg, diff)
 		}
-		state := r.client.HGet(context.Background(), taskKey, "state").Val() // "state" field
+		state, _ := r.client.HGet(context.Background(), taskKey, "state") // "state" field
 		if state != "pending" {
 			t.Errorf("state field under task-key is set to %q, want %q", state, "pending")
 		}
-		pendingSince := r.client.HGet(context.Background(), taskKey, "pending_since").Val() // "pending_since" field
+		pendingSince, _ := r.client.HGet(context.Background(), taskKey, "pending_since") // "pending_since" field
 		if want := strconv.Itoa(int(enqueueTime.UnixNano())); pendingSince != want {
 			t.Errorf("pending_since field under task-key is set to %v, want %v", pendingSince, want)
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 	}
@@ -190,7 +194,7 @@ func TestBatchEnqueue(t *testing.T) {
 		for _, item := range items {
 			msg := item.Msg
 			pendingKey := base.PendingKey(msg.Queue)
-			pendingIDs := r.client.LRange(context.Background(), pendingKey, 0, -1).Val()
+			pendingIDs, _ := r.client.LRange(context.Background(), pendingKey, 0, -1)
 			found := false
 			for _, id := range pendingIDs {
 				if id == msg.ID {
@@ -203,7 +207,7 @@ func TestBatchEnqueue(t *testing.T) {
 			}
 
 			taskKey := base.TaskKey(msg.Queue, msg.ID)
-			state := r.client.HGet(context.Background(), taskKey, "state").Val()
+			state, _ := r.client.HGet(context.Background(), taskKey, "state")
 			if state != "pending" {
 				t.Errorf("state for task %s = %q, want %q", msg.ID, state, "pending")
 			}
@@ -264,7 +268,7 @@ func TestBatchEnqueue(t *testing.T) {
 		}
 
 		// Immediate task should be in pending.
-		pendingIDs := r.client.LRange(context.Background(), base.PendingKey(t1.Queue), 0, -1).Val()
+		pendingIDs, _ := r.client.LRange(context.Background(), base.PendingKey(t1.Queue), 0, -1)
 		foundPending := false
 		for _, id := range pendingIDs {
 			if id == t1.ID {
@@ -276,7 +280,7 @@ func TestBatchEnqueue(t *testing.T) {
 		}
 
 		// Scheduled task should be in scheduled set.
-		scheduledIDs := r.client.ZRange(context.Background(), base.ScheduledKey(s1.Queue), 0, -1).Val()
+		scheduledIDs, _ := r.client.ZRange(context.Background(), base.ScheduledKey(s1.Queue), 0, -1)
 		foundScheduled := false
 		for _, id := range scheduledIDs {
 			if id == s1.ID {
@@ -288,7 +292,7 @@ func TestBatchEnqueue(t *testing.T) {
 		}
 
 		taskKey := base.TaskKey(s1.Queue, s1.ID)
-		state := r.client.HGet(context.Background(), taskKey, "state").Val()
+		state, _ := r.client.HGet(context.Background(), taskKey, "state")
 		if state != "scheduled" {
 			t.Errorf("state for scheduled task %s = %q, want %q", s1.ID, state, "scheduled")
 		}
@@ -325,7 +329,7 @@ func TestEnqueueQueueCache(t *testing.T) {
 	}
 
 	// Check queue is in the AllQueues set.
-	if !r.client.SIsMember(context.Background(), base.AllQueues, t1.Queue).Val() {
+	if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, t1.Queue); return ok }() {
 		t.Fatalf("%q is not a member of SET %q", t1.Queue, base.AllQueues)
 	}
 
@@ -343,7 +347,7 @@ func TestEnqueueQueueCache(t *testing.T) {
 			t.Fatalf("%q is still cached in queuesPublished", t1.Queue)
 		}
 
-		if r.client.SIsMember(context.Background(), base.AllQueues, t1.Queue).Val() {
+		if ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, t1.Queue); ok {
 			t.Fatalf("%q is a member of SET %q", t1.Queue, base.AllQueues)
 		}
 
@@ -353,7 +357,7 @@ func TestEnqueueQueueCache(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, t1.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, t1.Queue); return ok }() {
 			t.Fatalf("%q is not a member of SET %q", t1.Queue, base.AllQueues)
 		}
 
@@ -402,13 +406,13 @@ func TestEnqueueUnique(t *testing.T) {
 		if diff := cmp.Diff(tc.msg, gotPending[0]); diff != "" {
 			t.Errorf("persisted data differed from the original input (-want, +got)\n%s", diff)
 		}
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
 		// Check Pending list has task ID.
 		pendingKey := base.PendingKey(tc.msg.Queue)
-		pendingIDs := r.client.LRange(context.Background(), pendingKey, 0, -1).Val()
+		pendingIDs, _ := r.client.LRange(context.Background(), pendingKey, 0, -1)
 		if len(pendingIDs) != 1 {
 			t.Errorf("Redis LIST %q contains %d IDs, want 1", pendingKey, len(pendingIDs))
 			continue
@@ -420,26 +424,26 @@ func TestEnqueueUnique(t *testing.T) {
 
 		// Check the value under the task key.
 		taskKey := base.TaskKey(tc.msg.Queue, tc.msg.ID)
-		encoded := r.client.HGet(context.Background(), taskKey, "msg").Val() // "msg" field
+		encoded, _ := r.client.HGet(context.Background(), taskKey, "msg") // "msg" field
 		decoded := h.MustUnmarshal(t, encoded)
 		if diff := cmp.Diff(tc.msg, decoded); diff != "" {
 			t.Errorf("persisted message was %v, want %v; (-want, +got)\n%s", decoded, tc.msg, diff)
 		}
-		state := r.client.HGet(context.Background(), taskKey, "state").Val() // "state" field
+		state, _ := r.client.HGet(context.Background(), taskKey, "state") // "state" field
 		if state != "pending" {
 			t.Errorf("state field under task-key is set to %q, want %q", state, "pending")
 		}
-		pendingSince := r.client.HGet(context.Background(), taskKey, "pending_since").Val() // "pending_since" field
+		pendingSince, _ := r.client.HGet(context.Background(), taskKey, "pending_since") // "pending_since" field
 		if want := strconv.Itoa(int(enqueueTime.UnixNano())); pendingSince != want {
 			t.Errorf("pending_since field under task-key is set to %v, want %v", pendingSince, want)
 		}
-		uniqueKey := r.client.HGet(context.Background(), taskKey, "unique_key").Val() // "unique_key" field
+		uniqueKey, _ := r.client.HGet(context.Background(), taskKey, "unique_key") // "unique_key" field
 		if uniqueKey != tc.msg.UniqueKey {
 			t.Errorf("uniqueue_key field under task key is set to %q, want %q", uniqueKey, tc.msg.UniqueKey)
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
@@ -449,7 +453,7 @@ func TestEnqueueUnique(t *testing.T) {
 			t.Errorf("Second message: (*RDB).EnqueueUnique(msg, ttl) = %v, want %v", got, errors.ErrDuplicateTask)
 			continue
 		}
-		gotTTL := r.client.TTL(context.Background(), tc.msg.UniqueKey).Val()
+		gotTTL, _ := r.client.TTL(context.Background(), tc.msg.UniqueKey)
 		if !cmp.Equal(tc.ttl.Seconds(), gotTTL.Seconds(), cmpopts.EquateApprox(0, 2)) {
 			t.Errorf("TTL %q = %v, want %v", tc.msg.UniqueKey, gotTTL, tc.ttl)
 			continue
@@ -951,7 +955,7 @@ func TestDone(t *testing.T) {
 			for _, msg := range msgs {
 				// Set uniqueness lock if unique key is present.
 				if len(msg.UniqueKey) > 0 {
-					err := r.client.SetNX(context.Background(), msg.UniqueKey, msg.ID, time.Minute).Err()
+					_, err := r.client.SetNX(context.Background(), msg.UniqueKey, msg.ID, time.Minute)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -981,22 +985,22 @@ func TestDone(t *testing.T) {
 		}
 
 		processedKey := base.ProcessedKey(tc.target.Queue, time.Now())
-		gotProcessed := r.client.Get(context.Background(), processedKey).Val()
+		gotProcessed, _ := r.client.Get(context.Background(), processedKey)
 		if gotProcessed != "1" {
 			t.Errorf("%s; GET %q = %q, want 1", tc.desc, processedKey, gotProcessed)
 		}
-		gotTTL := r.client.TTL(context.Background(), processedKey).Val()
+		gotTTL, _ := r.client.TTL(context.Background(), processedKey)
 		if gotTTL > statsTTL {
 			t.Errorf("%s; TTL %q = %v, want less than or equal to %v", tc.desc, processedKey, gotTTL, statsTTL)
 		}
 
 		processedTotalKey := base.ProcessedTotalKey(tc.target.Queue)
-		gotProcessedTotal := r.client.Get(context.Background(), processedTotalKey).Val()
+		gotProcessedTotal, _ := r.client.Get(context.Background(), processedTotalKey)
 		if gotProcessedTotal != "1" {
 			t.Errorf("%s; GET %q = %q, want 1", tc.desc, processedTotalKey, gotProcessedTotal)
 		}
 
-		if len(tc.target.UniqueKey) > 0 && r.client.Exists(context.Background(), tc.target.UniqueKey).Val() != 0 {
+		if len(tc.target.UniqueKey) > 0 && func() int64 { n, _ := r.client.Exists(context.Background(), tc.target.UniqueKey); return n }() != 0 {
 			t.Errorf("%s; Uniqueness lock %q still exists", tc.desc, tc.target.UniqueKey)
 		}
 	}
@@ -1024,7 +1028,7 @@ func TestDoneWithMaxCounter(t *testing.T) {
 
 	processedTotalKey := base.ProcessedTotalKey(msg.Queue)
 	ctx := context.Background()
-	if err := r.client.Set(ctx, processedTotalKey, math.MaxInt64, 0).Err(); err != nil {
+	if err := r.client.Set(ctx, processedTotalKey, math.MaxInt64, 0); err != nil {
 		t.Fatalf("Redis command failed: SET %q %v", processedTotalKey, math.MaxInt64)
 	}
 
@@ -1032,7 +1036,7 @@ func TestDoneWithMaxCounter(t *testing.T) {
 		t.Fatalf("RDB.Done failed: %v", err)
 	}
 
-	gotProcessedTotal := r.client.Get(ctx, processedTotalKey).Val()
+	gotProcessedTotal, _ := r.client.Get(ctx, processedTotalKey)
 	if gotProcessedTotal != "1" {
 		t.Errorf("GET %q = %v, want 1", processedTotalKey, gotProcessedTotal)
 	}
@@ -1171,7 +1175,7 @@ func TestMarkAsComplete(t *testing.T) {
 			for _, msg := range msgs {
 				// Set uniqueness lock if unique key is present.
 				if len(msg.UniqueKey) > 0 {
-					err := r.client.SetNX(context.Background(), msg.UniqueKey, msg.ID, time.Minute).Err()
+					_, err := r.client.SetNX(context.Background(), msg.UniqueKey, msg.ID, time.Minute)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1208,17 +1212,17 @@ func TestMarkAsComplete(t *testing.T) {
 		}
 
 		processedKey := base.ProcessedKey(tc.target.Queue, time.Now())
-		gotProcessed := r.client.Get(context.Background(), processedKey).Val()
+		gotProcessed, _ := r.client.Get(context.Background(), processedKey)
 		if gotProcessed != "1" {
 			t.Errorf("%s; GET %q = %q, want 1", tc.desc, processedKey, gotProcessed)
 		}
 
-		gotTTL := r.client.TTL(context.Background(), processedKey).Val()
+		gotTTL, _ := r.client.TTL(context.Background(), processedKey)
 		if gotTTL > statsTTL {
 			t.Errorf("%s; TTL %q = %v, want less than or equal to %v", tc.desc, processedKey, gotTTL, statsTTL)
 		}
 
-		if len(tc.target.UniqueKey) > 0 && r.client.Exists(context.Background(), tc.target.UniqueKey).Val() != 0 {
+		if len(tc.target.UniqueKey) > 0 && func() int64 { n, _ := r.client.Exists(context.Background(), tc.target.UniqueKey); return n }() != 0 {
 			t.Errorf("%s; Uniqueness lock %q still exists", tc.desc, tc.target.UniqueKey)
 		}
 	}
@@ -1400,7 +1404,7 @@ func TestAddToGroup(t *testing.T) {
 
 		// Check Group zset has task ID
 		gkey := base.GroupKey(tc.msg.Queue, tc.groupKey)
-		zs := r.client.ZRangeWithScores(ctx, gkey, 0, -1).Val()
+		zs, _ := r.client.ZRangeWithScores(ctx, gkey, 0, -1)
 		if n := len(zs); n != 1 {
 			t.Errorf("Redis ZSET %q contains %d elements, want 1", gkey, n)
 			continue
@@ -1416,22 +1420,22 @@ func TestAddToGroup(t *testing.T) {
 
 		// Check the values under the task key.
 		taskKey := base.TaskKey(tc.msg.Queue, tc.msg.ID)
-		encoded := r.client.HGet(ctx, taskKey, "msg").Val() // "msg" field
+		encoded, _ := r.client.HGet(ctx, taskKey, "msg") // "msg" field
 		decoded := h.MustUnmarshal(t, encoded)
 		if diff := cmp.Diff(tc.msg, decoded); diff != "" {
 			t.Errorf("persisted message was %v, want %v; (-want, +got)\n%s", decoded, tc.msg, diff)
 		}
-		state := r.client.HGet(ctx, taskKey, "state").Val() // "state" field
+		state, _ := r.client.HGet(ctx, taskKey, "state") // "state" field
 		if want := "aggregating"; state != want {
 			t.Errorf("state field under task-key is set to %q, want %q", state, want)
 		}
-		group := r.client.HGet(ctx, taskKey, "group").Val() // "group" field
+		group, _ := r.client.HGet(ctx, taskKey, "group") // "group" field
 		if want := tc.groupKey; group != want {
 			t.Errorf("group field under task-key is set to %q, want %q", group, want)
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 	}
@@ -1510,7 +1514,7 @@ func TestAddToGroupUnique(t *testing.T) {
 
 		// Check Group zset has task ID
 		gkey := base.GroupKey(tc.msg.Queue, tc.groupKey)
-		zs := r.client.ZRangeWithScores(ctx, gkey, 0, -1).Val()
+		zs, _ := r.client.ZRangeWithScores(ctx, gkey, 0, -1)
 		if n := len(zs); n != 1 {
 			t.Errorf("Redis ZSET %q contains %d elements, want 1", gkey, n)
 			continue
@@ -1526,22 +1530,22 @@ func TestAddToGroupUnique(t *testing.T) {
 
 		// Check the values under the task key.
 		taskKey := base.TaskKey(tc.msg.Queue, tc.msg.ID)
-		encoded := r.client.HGet(ctx, taskKey, "msg").Val() // "msg" field
+		encoded, _ := r.client.HGet(ctx, taskKey, "msg") // "msg" field
 		decoded := h.MustUnmarshal(t, encoded)
 		if diff := cmp.Diff(tc.msg, decoded); diff != "" {
 			t.Errorf("persisted message was %v, want %v; (-want, +got)\n%s", decoded, tc.msg, diff)
 		}
-		state := r.client.HGet(ctx, taskKey, "state").Val() // "state" field
+		state, _ := r.client.HGet(ctx, taskKey, "state") // "state" field
 		if want := "aggregating"; state != want {
 			t.Errorf("state field under task-key is set to %q, want %q", state, want)
 		}
-		group := r.client.HGet(ctx, taskKey, "group").Val() // "group" field
+		group, _ := r.client.HGet(ctx, taskKey, "group") // "group" field
 		if want := tc.groupKey; group != want {
 			t.Errorf("group field under task-key is set to %q, want %q", group, want)
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
@@ -1552,7 +1556,7 @@ func TestAddToGroupUnique(t *testing.T) {
 			continue
 		}
 
-		gotTTL := r.client.TTL(ctx, tc.msg.UniqueKey).Val()
+		gotTTL, _ := r.client.TTL(ctx, tc.msg.UniqueKey)
 		if !cmp.Equal(tc.ttl.Seconds(), gotTTL.Seconds(), cmpopts.EquateApprox(0, 1)) {
 			t.Errorf("TTL %q = %v, want %v", tc.msg.UniqueKey, gotTTL, tc.ttl)
 			continue
@@ -1623,7 +1627,7 @@ func TestSchedule(t *testing.T) {
 
 		// Check Scheduled zset has task ID.
 		scheduledKey := base.ScheduledKey(tc.msg.Queue)
-		zs := r.client.ZRangeWithScores(context.Background(), scheduledKey, 0, -1).Val()
+		zs, _ := r.client.ZRangeWithScores(context.Background(), scheduledKey, 0, -1)
 		if n := len(zs); n != 1 {
 			t.Errorf("Redis ZSET %q contains %d elements, want 1", scheduledKey, n)
 			continue
@@ -1640,20 +1644,20 @@ func TestSchedule(t *testing.T) {
 
 		// Check the values under the task key.
 		taskKey := base.TaskKey(tc.msg.Queue, tc.msg.ID)
-		encoded := r.client.HGet(context.Background(), taskKey, "msg").Val() // "msg" field
+		encoded, _ := r.client.HGet(context.Background(), taskKey, "msg") // "msg" field
 		decoded := h.MustUnmarshal(t, encoded)
 		if diff := cmp.Diff(tc.msg, decoded); diff != "" {
 			t.Errorf("persisted message was %v, want %v; (-want, +got)\n%s",
 				decoded, tc.msg, diff)
 		}
-		state := r.client.HGet(context.Background(), taskKey, "state").Val() // "state" field
+		state, _ := r.client.HGet(context.Background(), taskKey, "state") // "state" field
 		if want := "scheduled"; state != want {
 			t.Errorf("state field under task-key is set to %q, want %q",
 				state, want)
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 	}
@@ -1729,7 +1733,7 @@ func TestScheduleUnique(t *testing.T) {
 
 		// Check Scheduled zset has task ID.
 		scheduledKey := base.ScheduledKey(tc.msg.Queue)
-		zs := r.client.ZRangeWithScores(context.Background(), scheduledKey, 0, -1).Val()
+		zs, _ := r.client.ZRangeWithScores(context.Background(), scheduledKey, 0, -1)
 		if n := len(zs); n != 1 {
 			t.Errorf("Redis ZSET %q contains %d elements, want 1",
 				scheduledKey, n)
@@ -1748,24 +1752,24 @@ func TestScheduleUnique(t *testing.T) {
 
 		// Check the values under the task key.
 		taskKey := base.TaskKey(tc.msg.Queue, tc.msg.ID)
-		encoded := r.client.HGet(context.Background(), taskKey, "msg").Val() // "msg" field
+		encoded, _ := r.client.HGet(context.Background(), taskKey, "msg") // "msg" field
 		decoded := h.MustUnmarshal(t, encoded)
 		if diff := cmp.Diff(tc.msg, decoded); diff != "" {
 			t.Errorf("persisted message was %v, want %v; (-want, +got)\n%s",
 				decoded, tc.msg, diff)
 		}
-		state := r.client.HGet(context.Background(), taskKey, "state").Val() // "state" field
+		state, _ := r.client.HGet(context.Background(), taskKey, "state") // "state" field
 		if want := "scheduled"; state != want {
 			t.Errorf("state field under task-key is set to %q, want %q",
 				state, want)
 		}
-		uniqueKey := r.client.HGet(context.Background(), taskKey, "unique_key").Val() // "unique_key" field
+		uniqueKey, _ := r.client.HGet(context.Background(), taskKey, "unique_key") // "unique_key" field
 		if uniqueKey != tc.msg.UniqueKey {
 			t.Errorf("uniqueue_key field under task key is set to %q, want %q", uniqueKey, tc.msg.UniqueKey)
 		}
 
 		// Check queue is in the AllQueues set.
-		if !r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue).Val() {
+		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
@@ -1776,7 +1780,7 @@ func TestScheduleUnique(t *testing.T) {
 			continue
 		}
 
-		gotTTL := r.client.TTL(context.Background(), tc.msg.UniqueKey).Val()
+		gotTTL, _ := r.client.TTL(context.Background(), tc.msg.UniqueKey)
 		if !cmp.Equal(tc.ttl.Seconds(), gotTTL.Seconds(), cmpopts.EquateApprox(0, 1)) {
 			t.Errorf("TTL %q = %v, want %v", tc.msg.UniqueKey, gotTTL, tc.ttl)
 			continue
@@ -1962,33 +1966,33 @@ func TestRetry(t *testing.T) {
 		}
 
 		processedKey := base.ProcessedKey(tc.msg.Queue, time.Now())
-		gotProcessed := r.client.Get(context.Background(), processedKey).Val()
+		gotProcessed, _ := r.client.Get(context.Background(), processedKey)
 		if gotProcessed != "1" {
 			t.Errorf("GET %q = %q, want 1", processedKey, gotProcessed)
 		}
-		gotTTL := r.client.TTL(context.Background(), processedKey).Val()
+		gotTTL, _ := r.client.TTL(context.Background(), processedKey)
 		if gotTTL > statsTTL {
 			t.Errorf("TTL %q = %v, want less than or equal to %v", processedKey, gotTTL, statsTTL)
 		}
 
 		failedKey := base.FailedKey(tc.msg.Queue, time.Now())
-		gotFailed := r.client.Get(context.Background(), failedKey).Val()
+		gotFailed, _ := r.client.Get(context.Background(), failedKey)
 		if gotFailed != "1" {
 			t.Errorf("GET %q = %q, want 1", failedKey, gotFailed)
 		}
-		gotTTL = r.client.TTL(context.Background(), failedKey).Val()
+		gotTTL, _ = r.client.TTL(context.Background(), failedKey)
 		if gotTTL > statsTTL {
 			t.Errorf("TTL %q = %v, want less than or equal to %v", failedKey, gotTTL, statsTTL)
 		}
 
 		processedTotalKey := base.ProcessedTotalKey(tc.msg.Queue)
-		gotProcessedTotal := r.client.Get(context.Background(), processedTotalKey).Val()
+		gotProcessedTotal, _ := r.client.Get(context.Background(), processedTotalKey)
 		if gotProcessedTotal != "1" {
 			t.Errorf("GET %q = %q, want 1", processedTotalKey, gotProcessedTotal)
 		}
 
 		failedTotalKey := base.FailedTotalKey(tc.msg.Queue)
-		gotFailedTotal := r.client.Get(context.Background(), failedTotalKey).Val()
+		gotFailedTotal, _ := r.client.Get(context.Background(), failedTotalKey)
 		if gotFailedTotal != "1" {
 			t.Errorf("GET %q = %q, want 1", failedTotalKey, gotFailedTotal)
 		}
@@ -2136,26 +2140,26 @@ func TestRetryWithNonFailureError(t *testing.T) {
 
 		// If isFailure is set to false, no stats should be recorded to avoid skewing the error rate.
 		processedKey := base.ProcessedKey(tc.msg.Queue, time.Now())
-		gotProcessed := r.client.Get(context.Background(), processedKey).Val()
+		gotProcessed, _ := r.client.Get(context.Background(), processedKey)
 		if gotProcessed != "" {
 			t.Errorf("GET %q = %q, want empty", processedKey, gotProcessed)
 		}
 
 		// If isFailure is set to false, no stats should be recorded to avoid skewing the error rate.
 		failedKey := base.FailedKey(tc.msg.Queue, time.Now())
-		gotFailed := r.client.Get(context.Background(), failedKey).Val()
+		gotFailed, _ := r.client.Get(context.Background(), failedKey)
 		if gotFailed != "" {
 			t.Errorf("GET %q = %q, want empty", failedKey, gotFailed)
 		}
 
 		processedTotalKey := base.ProcessedTotalKey(tc.msg.Queue)
-		gotProcessedTotal := r.client.Get(context.Background(), processedTotalKey).Val()
+		gotProcessedTotal, _ := r.client.Get(context.Background(), processedTotalKey)
 		if gotProcessedTotal != "" {
 			t.Errorf("GET %q = %q, want empty", processedTotalKey, gotProcessedTotal)
 		}
 
 		failedTotalKey := base.FailedTotalKey(tc.msg.Queue)
-		gotFailedTotal := r.client.Get(context.Background(), failedTotalKey).Val()
+		gotFailedTotal, _ := r.client.Get(context.Background(), failedTotalKey)
 		if gotFailedTotal != "" {
 			t.Errorf("GET %q = %q, want empty", failedTotalKey, gotFailedTotal)
 		}
@@ -2340,33 +2344,33 @@ func TestArchive(t *testing.T) {
 		}
 
 		processedKey := base.ProcessedKey(tc.target.Queue, time.Now())
-		gotProcessed := r.client.Get(context.Background(), processedKey).Val()
+		gotProcessed, _ := r.client.Get(context.Background(), processedKey)
 		if gotProcessed != "1" {
 			t.Errorf("GET %q = %q, want 1", processedKey, gotProcessed)
 		}
-		gotTTL := r.client.TTL(context.Background(), processedKey).Val()
+		gotTTL, _ := r.client.TTL(context.Background(), processedKey)
 		if gotTTL > statsTTL {
 			t.Errorf("TTL %q = %v, want less than or equal to %v", processedKey, gotTTL, statsTTL)
 		}
 
 		failedKey := base.FailedKey(tc.target.Queue, time.Now())
-		gotFailed := r.client.Get(context.Background(), failedKey).Val()
+		gotFailed, _ := r.client.Get(context.Background(), failedKey)
 		if gotFailed != "1" {
 			t.Errorf("GET %q = %q, want 1", failedKey, gotFailed)
 		}
-		gotTTL = r.client.TTL(context.Background(), processedKey).Val()
+		gotTTL, _ = r.client.TTL(context.Background(), processedKey)
 		if gotTTL > statsTTL {
 			t.Errorf("TTL %q = %v, want less than or equal to %v", failedKey, gotTTL, statsTTL)
 		}
 
 		processedTotalKey := base.ProcessedTotalKey(tc.target.Queue)
-		gotProcessedTotal := r.client.Get(context.Background(), processedTotalKey).Val()
+		gotProcessedTotal, _ := r.client.Get(context.Background(), processedTotalKey)
 		if gotProcessedTotal != "1" {
 			t.Errorf("GET %q = %q, want 1", processedTotalKey, gotProcessedTotal)
 		}
 
 		failedTotalKey := base.FailedTotalKey(tc.target.Queue)
-		gotFailedTotal := r.client.Get(context.Background(), failedTotalKey).Val()
+		gotFailedTotal, _ := r.client.Get(context.Background(), failedTotalKey)
 		if gotFailedTotal != "1" {
 			t.Errorf("GET %q = %q, want 1", failedTotalKey, gotFailedTotal)
 		}
@@ -2507,7 +2511,7 @@ func TestArchiveTrim(t *testing.T) {
 			}
 
 			// check that only keys present in the archived set are in rdb
-			vals := r.client.Keys(context.Background(), base.TaskKeyPrefix(queue)+"*").Val()
+			vals, _ := r.client.Keys(context.Background(), base.TaskKeyPrefix(queue)+"*")
 			if len(vals) != len(gotArchived) {
 				t.Errorf("len of keys = %v, want %v", len(vals), len(gotArchived))
 				return
@@ -2645,7 +2649,7 @@ func TestForwardIfReadyWithGroup(t *testing.T) {
 			}
 			// Make sure "pending_since" field is set
 			for _, msg := range gotPending {
-				pendingSince := r.client.HGet(ctx, base.TaskKey(msg.Queue, msg.ID), "pending_since").Val()
+				pendingSince, _ := r.client.HGet(ctx, base.TaskKey(msg.Queue, msg.ID), "pending_since")
 				if want := strconv.Itoa(int(now.UnixNano())); pendingSince != want {
 					t.Error("pending_since field is not set for newly pending message")
 				}
@@ -2807,7 +2811,7 @@ func TestForwardIfReady(t *testing.T) {
 			}
 			// Make sure "pending_since" field is set
 			for _, msg := range gotPending {
-				pendingSince := r.client.HGet(context.Background(), base.TaskKey(msg.Queue, msg.ID), "pending_since").Val()
+				pendingSince, _ := r.client.HGet(context.Background(), base.TaskKey(msg.Queue, msg.ID), "pending_since")
 				if want := strconv.Itoa(int(now.UnixNano())); pendingSince != want {
 					t.Error("pending_since field is not set for newly pending message")
 				}
@@ -3138,7 +3142,7 @@ func TestWriteServerState(t *testing.T) {
 
 	// Check ServerInfo was written correctly.
 	skey := base.ServerInfoKey(host, pid, serverID)
-	data := r.client.Get(context.Background(), skey).Val()
+	data, _ := r.client.Get(context.Background(), skey)
 	got, err := base.DecodeServerInfo([]byte(data))
 	if err != nil {
 		t.Fatalf("could not decode server info: %v", err)
@@ -3148,12 +3152,12 @@ func TestWriteServerState(t *testing.T) {
 			got, info, diff)
 	}
 	// Check ServerInfo TTL was set correctly.
-	gotTTL := r.client.TTL(context.Background(), skey).Val()
+	gotTTL, _ := r.client.TTL(context.Background(), skey)
 	if !cmp.Equal(ttl.Seconds(), gotTTL.Seconds(), cmpopts.EquateApprox(0, 1)) {
 		t.Errorf("TTL of %q was %v, want %v", skey, gotTTL, ttl)
 	}
 	// Check ServerInfo key was added to the set all server keys correctly.
-	gotServerKeys := r.client.ZRange(context.Background(), base.AllServers, 0, -1).Val()
+	gotServerKeys, _ := r.client.ZRange(context.Background(), base.AllServers, 0, -1)
 	wantServerKeys := []string{skey}
 	if diff := cmp.Diff(wantServerKeys, gotServerKeys); diff != "" {
 		t.Errorf("%q contained %v, want %v", base.AllServers, gotServerKeys, wantServerKeys)
@@ -3161,12 +3165,12 @@ func TestWriteServerState(t *testing.T) {
 
 	// Check WorkersInfo was written correctly.
 	wkey := base.WorkersKey(host, pid, serverID)
-	workerExist := r.client.Exists(context.Background(), wkey).Val()
+	workerExist, _ := r.client.Exists(context.Background(), wkey)
 	if workerExist != 0 {
 		t.Errorf("%q key exists", wkey)
 	}
 	// Check WorkersInfo key was added to the set correctly.
-	gotWorkerKeys := r.client.ZRange(context.Background(), base.AllWorkers, 0, -1).Val()
+	gotWorkerKeys, _ := r.client.ZRange(context.Background(), base.AllWorkers, 0, -1)
 	wantWorkerKeys := []string{wkey}
 	if diff := cmp.Diff(wantWorkerKeys, gotWorkerKeys); diff != "" {
 		t.Errorf("%q contained %v, want %v", base.AllWorkers, gotWorkerKeys, wantWorkerKeys)
@@ -3228,7 +3232,7 @@ func TestWriteServerStateWithWorkers(t *testing.T) {
 
 	// Check ServerInfo was written correctly.
 	skey := base.ServerInfoKey(host, pid, serverID)
-	data := r.client.Get(context.Background(), skey).Val()
+	data, _ := r.client.Get(context.Background(), skey)
 	got, err := base.DecodeServerInfo([]byte(data))
 	if err != nil {
 		t.Fatalf("could not decode server info: %v", err)
@@ -3238,12 +3242,12 @@ func TestWriteServerStateWithWorkers(t *testing.T) {
 			got, serverInfo, diff)
 	}
 	// Check ServerInfo TTL was set correctly.
-	gotTTL := r.client.TTL(context.Background(), skey).Val()
+	gotTTL, _ := r.client.TTL(context.Background(), skey)
 	if !cmp.Equal(ttl.Seconds(), gotTTL.Seconds(), cmpopts.EquateApprox(0, 1)) {
 		t.Errorf("TTL of %q was %v, want %v", skey, gotTTL, ttl)
 	}
 	// Check ServerInfo key was added to the set correctly.
-	gotServerKeys := r.client.ZRange(context.Background(), base.AllServers, 0, -1).Val()
+	gotServerKeys, _ := r.client.ZRange(context.Background(), base.AllServers, 0, -1)
 	wantServerKeys := []string{skey}
 	if diff := cmp.Diff(wantServerKeys, gotServerKeys); diff != "" {
 		t.Errorf("%q contained %v, want %v", base.AllServers, gotServerKeys, wantServerKeys)
@@ -3251,7 +3255,7 @@ func TestWriteServerStateWithWorkers(t *testing.T) {
 
 	// Check WorkersInfo was written correctly.
 	wkey := base.WorkersKey(host, pid, serverID)
-	wdata := r.client.HGetAll(context.Background(), wkey).Val()
+	wdata, _ := r.client.HGetAll(context.Background(), wkey)
 	if len(wdata) != 2 {
 		t.Fatalf("HGETALL %q returned a hash of size %d, want 2", wkey, len(wdata))
 	}
@@ -3269,12 +3273,12 @@ func TestWriteServerStateWithWorkers(t *testing.T) {
 	}
 
 	// Check WorkersInfo TTL was set correctly.
-	gotTTL = r.client.TTL(context.Background(), wkey).Val()
+	gotTTL, _ = r.client.TTL(context.Background(), wkey)
 	if !cmp.Equal(ttl.Seconds(), gotTTL.Seconds(), cmpopts.EquateApprox(0, 1)) {
 		t.Errorf("TTL of %q was %v, want %v", wkey, gotTTL, ttl)
 	}
 	// Check WorkersInfo key was added to the set correctly.
-	gotWorkerKeys := r.client.ZRange(context.Background(), base.AllWorkers, 0, -1).Val()
+	gotWorkerKeys, _ := r.client.ZRange(context.Background(), base.AllWorkers, 0, -1)
 	wantWorkerKeys := []string{wkey}
 	if diff := cmp.Diff(wantWorkerKeys, gotWorkerKeys); diff != "" {
 		t.Errorf("%q contained %v, want %v", base.AllWorkers, gotWorkerKeys, wantWorkerKeys)
@@ -3364,18 +3368,18 @@ func TestClearServerState(t *testing.T) {
 	otherSKey := base.ServerInfoKey(otherHost, otherPID, otherServerID)
 	otherWKey := base.WorkersKey(otherHost, otherPID, otherServerID)
 	// Check all keys are cleared.
-	if r.client.Exists(context.Background(), skey).Val() != 0 {
+	if n, _ := r.client.Exists(context.Background(), skey); n != 0 {
 		t.Errorf("Redis key %q exists", skey)
 	}
-	if r.client.Exists(context.Background(), wkey).Val() != 0 {
+	if n, _ := r.client.Exists(context.Background(), wkey); n != 0 {
 		t.Errorf("Redis key %q exists", wkey)
 	}
-	gotServerKeys := r.client.ZRange(context.Background(), base.AllServers, 0, -1).Val()
+	gotServerKeys, _ := r.client.ZRange(context.Background(), base.AllServers, 0, -1)
 	wantServerKeys := []string{otherSKey}
 	if diff := cmp.Diff(wantServerKeys, gotServerKeys); diff != "" {
 		t.Errorf("%q contained %v, want %v", base.AllServers, gotServerKeys, wantServerKeys)
 	}
-	gotWorkerKeys := r.client.ZRange(context.Background(), base.AllWorkers, 0, -1).Val()
+	gotWorkerKeys, _ := r.client.ZRange(context.Background(), base.AllWorkers, 0, -1)
 	wantWorkerKeys := []string{otherWKey}
 	if diff := cmp.Diff(wantWorkerKeys, gotWorkerKeys); diff != "" {
 		t.Errorf("%q contained %v, want %v", base.AllWorkers, gotWorkerKeys, wantWorkerKeys)
@@ -3431,7 +3435,7 @@ func TestCancelationPubSubReceiveError(t *testing.T) {
 	client := redis.NewClient(&redis.Options{
 		Addr: "localhost:0", // invalid port — connection will fail
 	})
-	r := NewRDB(client)
+	r := NewRDB(goredis.Wrap(client))
 	defer r.Close()
 
 	pubsub, err := r.CancelationPubSub()
@@ -3476,7 +3480,7 @@ func TestWriteResult(t *testing.T) {
 		}
 
 		taskKey := base.TaskKey(tc.qname, tc.taskID)
-		got := r.client.HGet(context.Background(), taskKey, "result").Val()
+		got, _ := r.client.HGet(context.Background(), taskKey, "result")
 		if got != string(tc.data) {
 			t.Errorf("`result` field under %q key is set to %q, want %q", taskKey, got, string(tc.data))
 		}
@@ -3501,7 +3505,7 @@ func TestAggregationCheck(t *testing.T) {
 		desc string
 		// initial data
 		tasks     []*h.TaskSeedData
-		groups    map[string][]redis.Z
+		groups    map[string][]aredis.Z
 		allGroups map[string][]string
 
 		// args
@@ -3514,13 +3518,13 @@ func TestAggregationCheck(t *testing.T) {
 		// expectaions
 		shouldCreateSet    bool // whether the check should create a new aggregation set
 		wantAggregationSet []*base.TaskMessage
-		wantGroups         map[string][]redis.Z
+		wantGroups         map[string][]aredis.Z
 		shouldClearGroup   bool // whether the check should clear the group from redis
 	}{
 		{
 			desc:  "with an empty group",
 			tasks: []*h.TaskSeedData{},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {},
 			},
 			allGroups: map[string][]string{
@@ -3533,7 +3537,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            5,
 			shouldCreateSet:    false,
 			wantAggregationSet: nil,
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {},
 			},
 			shouldClearGroup: true,
@@ -3547,7 +3551,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg4, State: base.TaskStateAggregating},
 				{Msg: msg5, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3566,7 +3570,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            5,
 			shouldCreateSet:    true,
 			wantAggregationSet: []*base.TaskMessage{msg1, msg2, msg3, msg4, msg5},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {},
 			},
 			shouldClearGroup: true,
@@ -3580,7 +3584,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg4, State: base.TaskStateAggregating},
 				{Msg: msg5, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3599,7 +3603,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            3,
 			shouldCreateSet:    true,
 			wantAggregationSet: []*base.TaskMessage{msg1, msg2, msg3},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg4.ID, Score: float64(now.Add(-1 * time.Minute).Unix())},
 					{Member: msg5.ID, Score: float64(now.Add(-10 * time.Second).Unix())},
@@ -3614,7 +3618,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg2, State: base.TaskStateAggregating},
 				{Msg: msg3, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3631,7 +3635,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            5,
 			shouldCreateSet:    true,
 			wantAggregationSet: []*base.TaskMessage{msg1, msg2, msg3},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {},
 			},
 			shouldClearGroup: true,
@@ -3645,7 +3649,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg4, State: base.TaskStateAggregating},
 				{Msg: msg5, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-15 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3664,7 +3668,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            30,
 			shouldCreateSet:    true,
 			wantAggregationSet: []*base.TaskMessage{msg1, msg2, msg3, msg4, msg5},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {},
 			},
 			shouldClearGroup: true,
@@ -3678,7 +3682,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg4, State: base.TaskStateAggregating},
 				{Msg: msg5, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-15 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3697,7 +3701,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            0, // maxSize=0 indicates no size limit
 			shouldCreateSet:    false,
 			wantAggregationSet: nil,
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-15 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3717,7 +3721,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg4, State: base.TaskStateAggregating},
 				{Msg: msg5, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-15 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3736,7 +3740,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            0, // maxSize=0 indicates no size limit
 			shouldCreateSet:    true,
 			wantAggregationSet: []*base.TaskMessage{msg1, msg2, msg3, msg4, msg5},
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {},
 			},
 			shouldClearGroup: true,
@@ -3750,7 +3754,7 @@ func TestAggregationCheck(t *testing.T) {
 				{Msg: msg4, State: base.TaskStateAggregating},
 				{Msg: msg5, State: base.TaskStateAggregating},
 			},
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-15 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3769,7 +3773,7 @@ func TestAggregationCheck(t *testing.T) {
 			maxSize:            10,
 			shouldCreateSet:    false,
 			wantAggregationSet: nil,
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "mygroup"): {
 					{Member: msg1.ID, Score: float64(now.Add(-15 * time.Minute).Unix())},
 					{Member: msg2.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
@@ -3819,17 +3823,17 @@ func TestAggregationCheck(t *testing.T) {
 			h.AssertRedisZSets(t, r.client, tc.wantGroups)
 
 			if tc.shouldClearGroup {
-				if key := base.GroupKey(tc.qname, tc.gname); r.client.Exists(ctx, key).Val() != 0 {
+				if key := base.GroupKey(tc.qname, tc.gname); func() int64 { n, _ := r.client.Exists(ctx, key); return n }() != 0 {
 					t.Errorf("group key %q still exists", key)
 				}
-				if r.client.SIsMember(ctx, base.AllGroups(tc.qname), tc.gname).Val() {
+				if ok, _ := r.client.SIsMember(ctx, base.AllGroups(tc.qname), tc.gname); ok {
 					t.Errorf("all-group set %q still contains the group name %q", base.AllGroups(tc.qname), tc.gname)
 				}
 			} else {
-				if key := base.GroupKey(tc.qname, tc.gname); r.client.Exists(ctx, key).Val() == 0 {
+				if key := base.GroupKey(tc.qname, tc.gname); func() int64 { n, _ := r.client.Exists(ctx, key); return n }() == 0 {
 					t.Errorf("group key %q does not exists", key)
 				}
-				if !r.client.SIsMember(ctx, base.AllGroups(tc.qname), tc.gname).Val() {
+				if !func() bool { ok, _ := r.client.SIsMember(ctx, base.AllGroups(tc.qname), tc.gname); return ok }() {
 					t.Errorf("all-group set %q doesn't contains the group name %q", base.AllGroups(tc.qname), tc.gname)
 				}
 			}
@@ -3852,8 +3856,8 @@ func TestDeleteAggregationSet(t *testing.T) {
 		desc string
 		// initial data
 		tasks              []*h.TaskSeedData
-		aggregationSets    map[string][]redis.Z
-		allAggregationSets map[string][]redis.Z
+		aggregationSets    map[string][]aredis.Z
+		allAggregationSets map[string][]aredis.Z
 
 		// args
 		ctx   context.Context
@@ -3863,8 +3867,8 @@ func TestDeleteAggregationSet(t *testing.T) {
 
 		// expectations
 		wantDeletedKeys        []string // redis key to check for non existence
-		wantAggregationSets    map[string][]redis.Z
-		wantAllAggregationSets map[string][]redis.Z
+		wantAggregationSets    map[string][]aredis.Z
+		wantAllAggregationSets map[string][]aredis.Z
 	}{
 		{
 			desc: "with a sigle active aggregation set",
@@ -3873,14 +3877,14 @@ func TestDeleteAggregationSet(t *testing.T) {
 				{Msg: m2, State: base.TaskStateAggregating},
 				{Msg: m3, State: base.TaskStateAggregating},
 			},
-			aggregationSets: map[string][]redis.Z{
+			aggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "mygroup", setID): {
 					{Member: m1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-4 * time.Minute).Unix())},
 					{Member: m3.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
 				},
 			},
-			allAggregationSets: map[string][]redis.Z{
+			allAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "mygroup", setID), Score: float64(now.Add(aggregationTimeout).Unix())},
 				},
@@ -3895,8 +3899,8 @@ func TestDeleteAggregationSet(t *testing.T) {
 				base.TaskKey(m2.Queue, m2.ID),
 				base.TaskKey(m3.Queue, m3.ID),
 			},
-			wantAggregationSets: map[string][]redis.Z{},
-			wantAllAggregationSets: map[string][]redis.Z{
+			wantAggregationSets: map[string][]aredis.Z{},
+			wantAllAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {},
 			},
 		},
@@ -3907,7 +3911,7 @@ func TestDeleteAggregationSet(t *testing.T) {
 				{Msg: m2, State: base.TaskStateAggregating},
 				{Msg: m3, State: base.TaskStateAggregating},
 			},
-			aggregationSets: map[string][]redis.Z{
+			aggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "mygroup", setID): {
 					{Member: m1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 				},
@@ -3916,7 +3920,7 @@ func TestDeleteAggregationSet(t *testing.T) {
 					{Member: m3.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
 				},
 			},
-			allAggregationSets: map[string][]redis.Z{
+			allAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "mygroup", setID), Score: float64(now.Add(aggregationTimeout).Unix())},
 					{Member: base.AggregationSetKey("default", "mygroup", otherSetID), Score: float64(now.Add(aggregationTimeout).Unix())},
@@ -3930,13 +3934,13 @@ func TestDeleteAggregationSet(t *testing.T) {
 				base.AggregationSetKey("default", "mygroup", setID),
 				base.TaskKey(m1.Queue, m1.ID),
 			},
-			wantAggregationSets: map[string][]redis.Z{
+			wantAggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "mygroup", otherSetID): {
 					{Member: m2.ID, Score: float64(now.Add(-4 * time.Minute).Unix())},
 					{Member: m3.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
 				},
 			},
-			wantAllAggregationSets: map[string][]redis.Z{
+			wantAllAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "mygroup", otherSetID), Score: float64(now.Add(aggregationTimeout).Unix())},
 				},
@@ -3956,7 +3960,7 @@ func TestDeleteAggregationSet(t *testing.T) {
 			}
 
 			for _, key := range tc.wantDeletedKeys {
-				if r.client.Exists(context.Background(), key).Val() != 0 {
+				if n, _ := r.client.Exists(context.Background(), key); n != 0 {
 					t.Errorf("key=%q still exists, want deleted", key)
 				}
 			}
@@ -3981,8 +3985,8 @@ func TestDeleteAggregationSetError(t *testing.T) {
 		desc string
 		// initial data
 		tasks              []*h.TaskSeedData
-		aggregationSets    map[string][]redis.Z
-		allAggregationSets map[string][]redis.Z
+		aggregationSets    map[string][]aredis.Z
+		allAggregationSets map[string][]aredis.Z
 
 		// args
 		ctx   context.Context
@@ -3991,8 +3995,8 @@ func TestDeleteAggregationSetError(t *testing.T) {
 		setID string
 
 		// expectations
-		wantAggregationSets    map[string][]redis.Z
-		wantAllAggregationSets map[string][]redis.Z
+		wantAggregationSets    map[string][]aredis.Z
+		wantAllAggregationSets map[string][]aredis.Z
 	}{
 		{
 			desc: "with deadline exceeded context",
@@ -4001,14 +4005,14 @@ func TestDeleteAggregationSetError(t *testing.T) {
 				{Msg: m2, State: base.TaskStateAggregating},
 				{Msg: m3, State: base.TaskStateAggregating},
 			},
-			aggregationSets: map[string][]redis.Z{
+			aggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "mygroup", setID): {
 					{Member: m1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-4 * time.Minute).Unix())},
 					{Member: m3.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
 				},
 			},
-			allAggregationSets: map[string][]redis.Z{
+			allAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "mygroup", setID), Score: float64(now.Add(aggregationTimeout).Unix())},
 				},
@@ -4018,7 +4022,7 @@ func TestDeleteAggregationSetError(t *testing.T) {
 			gname: "mygroup",
 			setID: setID,
 			// want data unchanged.
-			wantAggregationSets: map[string][]redis.Z{
+			wantAggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "mygroup", setID): {
 					{Member: m1.ID, Score: float64(now.Add(-5 * time.Minute).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-4 * time.Minute).Unix())},
@@ -4026,7 +4030,7 @@ func TestDeleteAggregationSetError(t *testing.T) {
 				},
 			},
 			// want data unchanged.
-			wantAllAggregationSets: map[string][]redis.Z{
+			wantAllAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "mygroup", setID), Score: float64(now.Add(aggregationTimeout).Unix())},
 				},
@@ -4067,23 +4071,23 @@ func TestReclaimStaleAggregationSets(t *testing.T) {
 	// Note: In this test, we're trying out a new way to test RDB by exactly describing how
 	// keys and values are represented in Redis.
 	tests := []struct {
-		groups                 map[string][]redis.Z // map redis-key to redis-zset
-		aggregationSets        map[string][]redis.Z
-		allAggregationSets     map[string][]redis.Z
+		groups                 map[string][]aredis.Z // map redis-key to redis-zset
+		aggregationSets        map[string][]aredis.Z
+		allAggregationSets     map[string][]aredis.Z
 		qname                  string
-		wantGroups             map[string][]redis.Z
-		wantAggregationSets    map[string][]redis.Z
-		wantAllAggregationSets map[string][]redis.Z
+		wantGroups             map[string][]aredis.Z
+		wantAggregationSets    map[string][]aredis.Z
+		wantAllAggregationSets map[string][]aredis.Z
 	}{
 		{
-			groups: map[string][]redis.Z{
+			groups: map[string][]aredis.Z{
 				base.GroupKey("default", "foo"): {},
 				base.GroupKey("default", "bar"): {},
 				base.GroupKey("default", "qux"): {
 					{Member: m4.ID, Score: float64(now.Add(-10 * time.Second).Unix())},
 				},
 			},
-			aggregationSets: map[string][]redis.Z{
+			aggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "foo", "set1"): {
 					{Member: m1.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-4 * time.Minute).Unix())},
@@ -4092,14 +4096,14 @@ func TestReclaimStaleAggregationSets(t *testing.T) {
 					{Member: m3.ID, Score: float64(now.Add(-1 * time.Minute).Unix())},
 				},
 			},
-			allAggregationSets: map[string][]redis.Z{
+			allAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "foo", "set1"), Score: float64(now.Add(-10 * time.Second).Unix())}, // set1 is expired
 					{Member: base.AggregationSetKey("default", "bar", "set2"), Score: float64(now.Add(40 * time.Second).Unix())},  // set2 is not expired
 				},
 			},
 			qname: "default",
-			wantGroups: map[string][]redis.Z{
+			wantGroups: map[string][]aredis.Z{
 				base.GroupKey("default", "foo"): {
 					{Member: m1.ID, Score: float64(now.Add(-3 * time.Minute).Unix())},
 					{Member: m2.ID, Score: float64(now.Add(-4 * time.Minute).Unix())},
@@ -4109,12 +4113,12 @@ func TestReclaimStaleAggregationSets(t *testing.T) {
 					{Member: m4.ID, Score: float64(now.Add(-10 * time.Second).Unix())},
 				},
 			},
-			wantAggregationSets: map[string][]redis.Z{
+			wantAggregationSets: map[string][]aredis.Z{
 				base.AggregationSetKey("default", "bar", "set2"): {
 					{Member: m3.ID, Score: float64(now.Add(-1 * time.Minute).Unix())},
 				},
 			},
-			wantAllAggregationSets: map[string][]redis.Z{
+			wantAllAggregationSets: map[string][]aredis.Z{
 				base.AllAggregationSets("default"): {
 					{Member: base.AggregationSetKey("default", "bar", "set2"), Score: float64(now.Add(40 * time.Second).Unix())},
 				},

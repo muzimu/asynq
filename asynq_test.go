@@ -16,6 +16,8 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/hibiken/asynq/internal/log"
 	h "github.com/hibiken/asynq/internal/testutil"
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -47,22 +49,24 @@ func init() {
 	testLogger.SetLevel(toInternalLogLevel(testLogLevel))
 }
 
-func setup(tb testing.TB) (r redis.UniversalClient) {
+func setup(tb testing.TB) (r aredis.Client) {
 	tb.Helper()
+	var rc redis.UniversalClient
 	if useRedisCluster {
 		addrs := strings.Split(redisClusterAddrs, ",")
 		if len(addrs) == 0 {
 			tb.Fatal("No redis cluster addresses provided. Please set addresses using --redis_cluster_addrs flag.")
 		}
-		r = redis.NewClusterClient(&redis.ClusterOptions{
+		rc = redis.NewClusterClient(&redis.ClusterOptions{
 			Addrs: addrs,
 		})
 	} else {
-		r = redis.NewClient(&redis.Options{
+		rc = redis.NewClient(&redis.Options{
 			Addr: redisAddr,
 			DB:   redisDB,
 		})
 	}
+	r = goredis.Wrap(rc)
 	// Start each test with a clean slate.
 	h.FlushDB(tb, r)
 	return r
