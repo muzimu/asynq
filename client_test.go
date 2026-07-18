@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/rdb"
 	"github.com/hibiken/asynq/internal/testbroker"
 	h "github.com/hibiken/asynq/internal/testutil"
@@ -483,6 +483,27 @@ func TestClientEnqueue(t *testing.T) {
 	client := NewClient(getRedisConnOpt(t))
 	defer client.Close()
 	testClientEnqueue(t, client, r)
+}
+
+func TestClientWithQueueKeyPrefix(t *testing.T) {
+	r := setup(t)
+	client := NewClientFromRedis(r, WithQueueKeyPrefix(func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	}))
+	task := NewTask("send_email", nil)
+
+	info, err := client.Enqueue(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	customKey := "mini:sub:asynq:{default}:t:" + info.ID
+	if got, _ := r.Exists(context.Background(), customKey); got != 1 {
+		t.Errorf("custom task key %q does not exist", customKey)
+	}
+	if got, _ := r.Exists(context.Background(), base.TaskKey("default", info.ID)); got != 0 {
+		t.Errorf("default task key exists")
+	}
 }
 
 func TestClientFromRedisClientEnqueue(t *testing.T) {

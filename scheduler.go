@@ -74,10 +74,14 @@ func NewSchedulerFromRedisClient(c redis.UniversalClient, opts *SchedulerOpts) *
 // The parameter opts is optional, defaults will be used if opts is set to nil.
 // Warning: The underlying connection will not be closed by Asynq (shared client).
 func NewSchedulerFromRedis(c aredis.Client, opts *SchedulerOpts) *Scheduler {
+	var queueKeyPrefix QueueKeyPrefixFunc
+	if opts != nil {
+		queueKeyPrefix = opts.QueueKeyPrefix
+	}
+	keys := base.NewKeyBuilder(queueKeyPrefix)
 	scheduler := newScheduler(opts)
-	ar := rdb.NewRDB(c)
-	scheduler.rdb = ar
-	scheduler.client = NewClientFromRedis(c)
+	scheduler.rdb = rdb.NewRDBWithKeyBuilder(c, keys)
+	scheduler.client = NewClientFromRedis(c, WithQueueKeyPrefix(queueKeyPrefix))
 	return scheduler
 }
 
@@ -128,6 +132,10 @@ func generateSchedulerID() string {
 
 // SchedulerOpts specifies scheduler options.
 type SchedulerOpts struct {
+	// QueueKeyPrefix returns the complete Redis key prefix for a queue.
+	// If nil, the default "asynq:{queue}:" prefix is used.
+	QueueKeyPrefix QueueKeyPrefixFunc
+
 	// HeartbeatInterval specifies the interval between scheduler heartbeats.
 	//
 	// If unset, zero or a negative value, the interval is set to 10 second.

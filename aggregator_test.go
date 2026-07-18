@@ -163,3 +163,22 @@ func TestAggregator(t *testing.T) {
 		wg.Wait()
 	}
 }
+
+func TestAggregatorUsesKeyBuilderForUniqueTasks(t *testing.T) {
+	prefix := func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	}
+	keys := base.NewKeyBuilder(prefix)
+	r := setup(t)
+	defer r.Close()
+	aggregator := newAggregator(aggregatorParams{
+		broker: rdb.NewRDB(r),
+		keys:   keys,
+	})
+
+	want := keys.UniqueKey("default", "aggregated", []byte("payload"))
+	got := aggregator.client.keys.UniqueKey("default", "aggregated", []byte("payload"))
+	if got != want {
+		t.Fatalf("aggregator client unique key = %q, want %q", got, want)
+	}
+}

@@ -55,6 +55,96 @@ func TestQueueKey(t *testing.T) {
 	}
 }
 
+func TestKeyBuilderCustomQueueKeyPrefix(t *testing.T) {
+	keys := NewKeyBuilder(func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	})
+
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"pending", keys.PendingKey("default"), "mini:sub:asynq:{default}:pending"},
+		{"task", keys.TaskKey("default", "task-id"), "mini:sub:asynq:{default}:t:task-id"},
+		{"unique", keys.UniqueKey("default", "email:send", nil), "mini:sub:asynq:{default}:unique:email:send:"},
+		{"group", keys.GroupKey("default", "batch"), "mini:sub:asynq:{default}:g:batch"},
+	}
+
+	for _, tc := range tests {
+		if tc.got != tc.want {
+			t.Errorf("%s key = %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
+}
+
+func TestKeyBuilderZeroValueUsesDefaultPrefix(t *testing.T) {
+	var keys KeyBuilder
+	if got, want := keys.PendingKey("default"), "asynq:{default}:pending"; got != want {
+		t.Errorf("PendingKey = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultKeyHelpersMatchDefaultKeyBuilder(t *testing.T) {
+	if got, want := PendingKey(DefaultQueueName), defaultKeyBuilder.PendingKey(DefaultQueueName); got != want {
+		t.Fatalf("PendingKey() = %q, want %q", got, want)
+	}
+	if got, want := UniqueKey("default", "task", []byte("payload")), defaultKeyBuilder.UniqueKey("default", "task", []byte("payload")); got != want {
+		t.Fatalf("UniqueKey() = %q, want %q", got, want)
+	}
+	if got, want := GroupKey("default", "group"), defaultKeyBuilder.GroupKey("default", "group"); got != want {
+		t.Fatalf("GroupKey() = %q, want %q", got, want)
+	}
+	if got, want := AggregationSetKey("default", "group", "set"), defaultKeyBuilder.AggregationSetKey("default", "group", "set"); got != want {
+		t.Fatalf("AggregationSetKey() = %q, want %q", got, want)
+	}
+}
+
+func TestValidateQueueKeyPrefix(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix QueueKeyPrefixFunc
+		wantOK bool
+	}{
+		{
+			name:   "tagged",
+			prefix: func(qname string) string { return "tenant:{" + qname + "}:" },
+			wantOK: true,
+		},
+		{
+			name:   "missing tag",
+			prefix: func(qname string) string { return "tenant:" + qname + ":" },
+		},
+		{
+			name:   "empty tag",
+			prefix: func(string) string { return "tenant:{}:" },
+		},
+		{
+			name:   "unclosed tag",
+			prefix: func(string) string { return "tenant:{default:" },
+		},
+		{
+			name: "unstable",
+			prefix: func() QueueKeyPrefixFunc {
+				calls := 0
+				return func(qname string) string {
+					calls++
+					return "tenant:{" + qname + ":" + fmt.Sprint(calls) + "}:"
+				}
+			}(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateQueueKeyPrefix(tc.prefix, "default")
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("ValidateQueueKeyPrefix() error = %v, wantOK %v", err, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestActiveKey(t *testing.T) {
 	tests := []struct {
 		qname string

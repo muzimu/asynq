@@ -29,32 +29,82 @@ import (
 // Clients are safe for concurrent use by multiple goroutines.
 type Client struct {
 	broker base.Broker
+	keys   base.KeyBuilder
 	// When a Client has been created with an existing Redis connection, we do
 	// not want to close it.
 	sharedConnection bool
 }
 
+// QueueKeyPrefixFunc returns the complete Redis key prefix for a queue.
+type QueueKeyPrefixFunc = base.QueueKeyPrefixFunc
+
+// RedisKeyOption configures queue-scoped Redis keys for a client or inspector.
+type RedisKeyOption interface {
+	apply(*redisKeyOptions)
+}
+
+type redisKeyOptions struct {
+	queueKeyPrefix QueueKeyPrefixFunc
+}
+
+type queueKeyPrefixOption QueueKeyPrefixFunc
+
+// WithQueueKeyPrefix configures the complete Redis key prefix for each queue.
+// A nil function uses the default "asynq:{queue}:" prefix.
+func WithQueueKeyPrefix(fn QueueKeyPrefixFunc) RedisKeyOption {
+	return queueKeyPrefixOption(fn)
+}
+
+func (fn queueKeyPrefixOption) apply(opts *redisKeyOptions) {
+	opts.queueKeyPrefix = QueueKeyPrefixFunc(fn)
+}
+
+func newKeyBuilder(opts []RedisKeyOption) base.KeyBuilder {
+	cfg := redisKeyOptions{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt.apply(&cfg)
+		}
+	}
+	return base.NewKeyBuilder(cfg.queueKeyPrefix)
+}
+
+// ValidateQueueKeyPrefix verifies that a queue key prefix contains a stable,
+// non-empty Redis Cluster hash tag for each given queue.
+//
+// Callers using Redis Cluster should validate custom prefixes before creating
+// clients, servers, schedulers, or inspectors. If no queue names are given,
+// the default queue name is validated.
+func ValidateQueueKeyPrefix(prefix QueueKeyPrefixFunc, queueNames ...string) error {
+	return base.ValidateQueueKeyPrefix(prefix, queueNames...)
+}
+
 // NewClient returns a new Client instance given a redis connection option.
-func NewClient(r RedisConnOpt) *Client {
+func NewClient(r RedisConnOpt, opts ...RedisKeyOption) *Client {
 	redisClient, ok := r.MakeRedisClient().(redis.UniversalClient)
 	if !ok {
 		panic(fmt.Sprintf("asynq: unsupported RedisConnOpt type %T", r))
 	}
-	client := NewClientFromRedisClient(redisClient)
+	client := NewClientFromRedisClient(redisClient, opts...)
 	client.sharedConnection = false
 	return client
 }
 
 // NewClientFromRedisClient returns a new instance of Client given a redis.UniversalClient
 // Warning: The underlying redis connection pool will not be closed by Asynq, you are responsible for closing it.
-func NewClientFromRedisClient(c redis.UniversalClient) *Client {
-	return NewClientFromRedis(goredis.Wrap(c))
+func NewClientFromRedisClient(c redis.UniversalClient, opts ...RedisKeyOption) *Client {
+	return NewClientFromRedis(goredis.Wrap(c), opts...)
 }
 
 // NewClientFromRedis returns a new Client that uses the given aredis.Client.
 // Warning: The underlying connection will not be closed by Asynq (sharedConnection=true).
-func NewClientFromRedis(c aredis.Client) *Client {
-	return &Client{broker: rdb.NewRDB(c), sharedConnection: true}
+func NewClientFromRedis(c aredis.Client, opts ...RedisKeyOption) *Client {
+	keys := newKeyBuilder(opts)
+	return &Client{
+		broker:           rdb.NewRDBWithKeyBuilder(c, keys),
+		keys:             keys,
+		sharedConnection: true,
+	}
 }
 
 type OptionType int
@@ -417,7 +467,7 @@ func (c *Client) EnqueueContext(ctx context.Context, task *Task, opts ...Option)
 	}
 	var uniqueKey string
 	if opt.uniqueTTL > 0 {
-		uniqueKey = base.UniqueKey(opt.queue, task.Type(), task.Payload())
+		uniqueKey = c.keys.UniqueKey(opt.queue, task.Type(), task.Payload())
 	}
 	msg := &base.TaskMessage{
 		ID:        opt.taskID,

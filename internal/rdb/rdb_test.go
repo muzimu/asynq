@@ -18,12 +18,12 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/errors"
 	h "github.com/hibiken/asynq/internal/testutil"
 	"github.com/hibiken/asynq/internal/timeutil"
-	"github.com/hibiken/asynq/aredis"
-	"github.com/hibiken/asynq/aredis/goredis"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -122,9 +122,33 @@ func TestEnqueue(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
+	}
+}
+
+func TestEnqueueWithCustomQueueKeyPrefix(t *testing.T) {
+	r := setup(t)
+	defer r.Close()
+	keys := base.NewKeyBuilder(func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	})
+	r = NewRDBWithKeyBuilder(r.client, keys)
+	msg := h.NewTaskMessage("send_email", nil)
+
+	if err := r.Enqueue(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _ := r.client.Exists(context.Background(), keys.PendingKey(msg.Queue)); got != 1 {
+		t.Errorf("custom pending key does not exist")
+	}
+	if got, _ := r.client.Exists(context.Background(), base.PendingKey(msg.Queue)); got != 0 {
+		t.Errorf("default pending key exists")
 	}
 }
 
@@ -406,7 +430,10 @@ func TestEnqueueUnique(t *testing.T) {
 		if diff := cmp.Diff(tc.msg, gotPending[0]); diff != "" {
 			t.Errorf("persisted data differed from the original input (-want, +got)\n%s", diff)
 		}
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
@@ -443,7 +470,10 @@ func TestEnqueueUnique(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
@@ -1435,7 +1465,10 @@ func TestAddToGroup(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 	}
@@ -1545,7 +1578,10 @@ func TestAddToGroupUnique(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 
@@ -1657,7 +1693,10 @@ func TestSchedule(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 	}
@@ -1769,7 +1808,10 @@ func TestScheduleUnique(t *testing.T) {
 		}
 
 		// Check queue is in the AllQueues set.
-		if !func() bool { ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue); return ok }() {
+		if !func() bool {
+			ok, _ := r.client.SIsMember(context.Background(), base.AllQueues, tc.msg.Queue)
+			return ok
+		}() {
 			t.Errorf("%q is not a member of SET %q", tc.msg.Queue, base.AllQueues)
 		}
 

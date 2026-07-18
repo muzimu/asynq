@@ -29,27 +29,27 @@ type Inspector struct {
 }
 
 // New returns a new instance of Inspector.
-func NewInspector(r RedisConnOpt) *Inspector {
+func NewInspector(r RedisConnOpt, opts ...RedisKeyOption) *Inspector {
 	c, ok := r.MakeRedisClient().(redis.UniversalClient)
 	if !ok {
 		panic(fmt.Sprintf("inspeq: unsupported RedisConnOpt type %T", r))
 	}
-	inspector := NewInspectorFromRedisClient(c)
+	inspector := NewInspectorFromRedisClient(c, opts...)
 	inspector.sharedConnection = false
 	return inspector
 }
 
 // NewInspectorFromRedisClient returns a new instance of Inspector given a redis.UniversalClient
 // Warning: The underlying redis connection pool will not be closed by Asynq, you are responsible for closing it.
-func NewInspectorFromRedisClient(c redis.UniversalClient) *Inspector {
-	return NewInspectorFromRedis(goredis.Wrap(c))
+func NewInspectorFromRedisClient(c redis.UniversalClient, opts ...RedisKeyOption) *Inspector {
+	return NewInspectorFromRedis(goredis.Wrap(c), opts...)
 }
 
 // NewInspectorFromRedis returns a new Inspector that uses the given aredis.Client.
 // Warning: The underlying connection will not be closed by Asynq (sharedConnection=true).
-func NewInspectorFromRedis(c aredis.Client) *Inspector {
+func NewInspectorFromRedis(c aredis.Client, opts ...RedisKeyOption) *Inspector {
 	return &Inspector{
-		rdb:              rdb.NewRDB(c),
+		rdb:              rdb.NewRDBWithKeyBuilder(c, newKeyBuilder(opts)),
 		sharedConnection: true,
 	}
 }

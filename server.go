@@ -103,6 +103,10 @@ type Config struct {
 	// to the number of CPUs usable by the current process.
 	Concurrency int
 
+	// QueueKeyPrefix returns the complete Redis key prefix for a queue.
+	// If nil, the default "asynq:{queue}:" prefix is used.
+	QueueKeyPrefix QueueKeyPrefixFunc
+
 	// BaseContext optionally specifies a function that returns the base context for Handler invocations on this server.
 	//
 	// If BaseContext is nil, the default is context.Background().
@@ -511,7 +515,8 @@ func NewServerFromRedis(c aredis.Client, cfg Config) *Server {
 	}
 	logger.SetLevel(toInternalLogLevel(loglevel))
 
-	rdb := rdb.NewRDB(c)
+	keys := base.NewKeyBuilder(cfg.QueueKeyPrefix)
+	rdb := rdb.NewRDBWithKeyBuilder(c, keys)
 	starting := make(chan *workerInfo)
 	finished := make(chan *base.TaskMessage)
 	syncCh := make(chan *syncRequest)
@@ -552,6 +557,7 @@ func NewServerFromRedis(c aredis.Client, cfg Config) *Server {
 	processor := newProcessor(processorParams{
 		logger:            logger,
 		broker:            rdb,
+		keys:              keys,
 		retryDelayFunc:    delayFunc,
 		taskCheckInterval: taskCheckInterval,
 		baseCtxFn:         baseCtxFn,
@@ -604,6 +610,7 @@ func NewServerFromRedis(c aredis.Client, cfg Config) *Server {
 	aggregator := newAggregator(aggregatorParams{
 		logger:          logger,
 		broker:          rdb,
+		keys:            keys,
 		queues:          qnames,
 		gracePeriod:     groupGracePeriod,
 		maxDelay:        cfg.GroupMaxDelay,

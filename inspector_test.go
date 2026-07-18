@@ -15,8 +15,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/uuid"
-	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/aredis"
+	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/rdb"
 	h "github.com/hibiken/asynq/internal/testutil"
 	"github.com/hibiken/asynq/internal/timeutil"
@@ -56,6 +56,27 @@ func TestInspectorQueues(t *testing.T) {
 	defer r.Close()
 	inspector := NewInspector(getRedisConnOpt(t))
 	testInspectorQueues(t, inspector, r)
+}
+
+func TestInspectorWithQueueKeyPrefix(t *testing.T) {
+	r := setup(t)
+	defer r.Close()
+	prefix := WithQueueKeyPrefix(func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	})
+	client := NewClientFromRedis(r, prefix)
+	if _, err := client.Enqueue(NewTask("send_email", nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	inspector := NewInspectorFromRedis(r, prefix)
+	info, err := inspector.GetQueueInfo("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Pending != 1 {
+		t.Errorf("Pending = %d, want 1", info.Pending)
+	}
 }
 
 func TestInspectorFromRedisClientQueues(t *testing.T) {

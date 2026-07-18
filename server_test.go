@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/rdb"
 	"github.com/hibiken/asynq/internal/testbroker"
 	"github.com/hibiken/asynq/internal/testutil"
@@ -57,6 +58,47 @@ func TestServer(t *testing.T) {
 	})
 
 	testServer(t, c, srv)
+}
+
+func TestServerWithQueueKeyPrefix(t *testing.T) {
+	r := setup(t)
+	defer r.Close()
+	prefix := func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	}
+	client := NewClientFromRedis(r, WithQueueKeyPrefix(prefix))
+	server := NewServerFromRedis(r, Config{Concurrency: 1, QueueKeyPrefix: prefix})
+	processed := make(chan struct{}, 1)
+	if err := server.Start(HandlerFunc(func(context.Context, *Task) error {
+		processed <- struct{}{}
+		return nil
+	})); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Shutdown()
+
+	if _, err := client.Enqueue(NewTask("send_email", nil)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-processed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not process task from custom queue prefix")
+	}
+}
+
+func TestServerAggregatorUsesQueueKeyPrefix(t *testing.T) {
+	r := setup(t)
+	defer r.Close()
+	prefix := func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	}
+	server := NewServerFromRedis(r, Config{QueueKeyPrefix: prefix})
+	want := base.NewKeyBuilder(prefix).UniqueKey("default", "aggregated", []byte("payload"))
+	got := server.aggregator.client.keys.UniqueKey("default", "aggregated", []byte("payload"))
+	if got != want {
+		t.Fatalf("server aggregator unique key = %q, want %q", got, want)
+	}
 }
 
 func TestServerFromRedisClient(t *testing.T) {

@@ -101,6 +101,26 @@ func TestSchedulerRegister(t *testing.T) {
 	}
 }
 
+func TestSchedulerWithQueueKeyPrefix(t *testing.T) {
+	r := setup(t)
+	defer r.Close()
+	prefix := func(qname string) string {
+		return "mini:sub:asynq:{" + qname + "}:"
+	}
+	scheduler := NewSchedulerFromRedis(r, &SchedulerOpts{QueueKeyPrefix: prefix})
+
+	if _, err := scheduler.client.Enqueue(NewTask("send_email", nil)); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := scheduler.rdb.CurrentStats("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Pending != 1 {
+		t.Errorf("Pending = %d, want 1", stats.Pending)
+	}
+}
+
 func TestSchedulerWhenRedisDown(t *testing.T) {
 	var (
 		mu      sync.Mutex

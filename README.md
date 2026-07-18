@@ -50,7 +50,7 @@ Task queues are used as a mechanism to distribute work across multiple machines.
 
 ### Redis Cluster Compatibility
 
-Some of the lua scripts in this library may not be compatible with Redis Cluster.
+Some of the lua scripts in this library may not be compatible with Redis Cluster. Queue-scoped Lua scripts use multiple keys from the same queue, so a custom `QueueKeyPrefix` must return a stable prefix containing a non-empty Redis hash tag (for example, `tenant:{queue}:`). Use `ValidateQueueKeyPrefix` during configuration validation. The default `asynq:{queue}:` prefix already satisfies this requirement.
 
 ## Sponsoring
 If you are using this package in production, **please consider sponsoring the project to show your support!**

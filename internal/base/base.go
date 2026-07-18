@@ -28,6 +28,9 @@ const Version = "0.26.0"
 // DefaultQueueName is the queue name used if none are specified by user.
 const DefaultQueueName = "default"
 
+// defaultKeyBuilder owns the legacy default key format.
+var defaultKeyBuilder = KeyBuilder{queueKeyPrefix: QueueKeyPrefix}
+
 // DefaultQueue is the redis key for the default queue.
 var DefaultQueue = PendingKey(DefaultQueueName)
 
@@ -102,79 +105,185 @@ func ValidateQueueName(qname string) error {
 	return nil
 }
 
+// QueueKeyPrefixFunc returns the complete Redis key prefix for a queue.
+type QueueKeyPrefixFunc func(qname string) string
+
+// KeyBuilder constructs Redis keys for task queues.
+type KeyBuilder struct {
+	queueKeyPrefix QueueKeyPrefixFunc
+}
+
+// NewKeyBuilder returns a KeyBuilder using fn. A nil fn uses the default prefix.
+func NewKeyBuilder(fn QueueKeyPrefixFunc) KeyBuilder {
+	if fn == nil {
+		fn = QueueKeyPrefix
+	}
+	return KeyBuilder{queueKeyPrefix: fn}
+}
+
+// ValidateQueueKeyPrefix verifies that queue keys for the given queues contain
+// a stable, non-empty Redis Cluster hash tag.
+func ValidateQueueKeyPrefix(fn QueueKeyPrefixFunc, qnames ...string) error {
+	if fn == nil {
+		fn = QueueKeyPrefix
+	}
+	if len(qnames) == 0 {
+		qnames = []string{"default"}
+	}
+	for _, qname := range qnames {
+		prefix := fn(qname)
+		if prefix != fn(qname) {
+			return fmt.Errorf("queue key prefix is not stable for queue %q", qname)
+		}
+		start := strings.IndexByte(prefix, '{')
+		if start < 0 {
+			return fmt.Errorf("queue key prefix for queue %q has no Redis hash tag", qname)
+		}
+		end := strings.IndexByte(prefix[start+1:], '}')
+		if end <= 0 {
+			return fmt.Errorf("queue key prefix for queue %q has an empty or unclosed Redis hash tag", qname)
+		}
+	}
+	return nil
+}
+
+// QueueKeyPrefix returns the configured prefix for the queue.
+func (b KeyBuilder) QueueKeyPrefix(qname string) string {
+	if b.queueKeyPrefix == nil {
+		return QueueKeyPrefix(qname)
+	}
+	return b.queueKeyPrefix(qname)
+}
+
+func (b KeyBuilder) TaskKeyPrefix(qname string) string {
+	return b.QueueKeyPrefix(qname) + "t:"
+}
+
+func (b KeyBuilder) TaskKey(qname, id string) string {
+	return b.TaskKeyPrefix(qname) + id
+}
+
+func (b KeyBuilder) PendingKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "pending"
+}
+
+func (b KeyBuilder) ActiveKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "active"
+}
+
+func (b KeyBuilder) ScheduledKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "scheduled"
+}
+
+func (b KeyBuilder) RetryKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "retry"
+}
+
+func (b KeyBuilder) ArchivedKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "archived"
+}
+
+func (b KeyBuilder) LeaseKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "lease"
+}
+
+func (b KeyBuilder) CompletedKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "completed"
+}
+
+func (b KeyBuilder) PausedKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "paused"
+}
+
+func (b KeyBuilder) ProcessedTotalKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "processed"
+}
+
+func (b KeyBuilder) FailedTotalKey(qname string) string {
+	return b.QueueKeyPrefix(qname) + "failed"
+}
+
+func (b KeyBuilder) ProcessedKey(qname string, t time.Time) string {
+	return b.QueueKeyPrefix(qname) + "processed:" + t.UTC().Format("2006-01-02")
+}
+
+func (b KeyBuilder) FailedKey(qname string, t time.Time) string {
+	return b.QueueKeyPrefix(qname) + "failed:" + t.UTC().Format("2006-01-02")
+}
+
+func (b KeyBuilder) UniqueKey(qname, tasktype string, payload []byte) string {
+	if payload == nil {
+		return b.QueueKeyPrefix(qname) + "unique:" + tasktype + ":"
+	}
+	checksum := md5.Sum(payload)
+	return b.QueueKeyPrefix(qname) + "unique:" + tasktype + ":" + hex.EncodeToString(checksum[:])
+}
+
+func (b KeyBuilder) GroupKeyPrefix(qname string) string {
+	return b.QueueKeyPrefix(qname) + "g:"
+}
+
+func (b KeyBuilder) GroupKey(qname, gkey string) string {
+	return b.GroupKeyPrefix(qname) + gkey
+}
+
+func (b KeyBuilder) AggregationSetKey(qname, gname, setID string) string {
+	return b.GroupKey(qname, gname) + ":" + setID
+}
+
+func (b KeyBuilder) AllGroups(qname string) string {
+	return b.QueueKeyPrefix(qname) + "groups"
+}
+
+func (b KeyBuilder) AllAggregationSets(qname string) string {
+	return b.QueueKeyPrefix(qname) + "aggregation_sets"
+}
+
 // QueueKeyPrefix returns a prefix for all keys in the given queue.
 func QueueKeyPrefix(qname string) string {
 	return "asynq:{" + qname + "}:"
 }
 
 // TaskKeyPrefix returns a prefix for task key.
-func TaskKeyPrefix(qname string) string {
-	return QueueKeyPrefix(qname) + "t:"
-}
+func TaskKeyPrefix(qname string) string { return defaultKeyBuilder.TaskKeyPrefix(qname) }
 
 // TaskKey returns a redis key for the given task message.
-func TaskKey(qname, id string) string {
-	return TaskKeyPrefix(qname) + id
-}
+func TaskKey(qname, id string) string { return defaultKeyBuilder.TaskKey(qname, id) }
 
 // PendingKey returns a redis key for the given queue name.
-func PendingKey(qname string) string {
-	return QueueKeyPrefix(qname) + "pending"
-}
+func PendingKey(qname string) string { return defaultKeyBuilder.PendingKey(qname) }
 
 // ActiveKey returns a redis key for the active tasks.
-func ActiveKey(qname string) string {
-	return QueueKeyPrefix(qname) + "active"
-}
+func ActiveKey(qname string) string { return defaultKeyBuilder.ActiveKey(qname) }
 
 // ScheduledKey returns a redis key for the scheduled tasks.
-func ScheduledKey(qname string) string {
-	return QueueKeyPrefix(qname) + "scheduled"
-}
+func ScheduledKey(qname string) string { return defaultKeyBuilder.ScheduledKey(qname) }
 
 // RetryKey returns a redis key for the retry tasks.
-func RetryKey(qname string) string {
-	return QueueKeyPrefix(qname) + "retry"
-}
+func RetryKey(qname string) string { return defaultKeyBuilder.RetryKey(qname) }
 
 // ArchivedKey returns a redis key for the archived tasks.
-func ArchivedKey(qname string) string {
-	return QueueKeyPrefix(qname) + "archived"
-}
+func ArchivedKey(qname string) string { return defaultKeyBuilder.ArchivedKey(qname) }
 
 // LeaseKey returns a redis key for the lease.
-func LeaseKey(qname string) string {
-	return QueueKeyPrefix(qname) + "lease"
-}
+func LeaseKey(qname string) string { return defaultKeyBuilder.LeaseKey(qname) }
 
-func CompletedKey(qname string) string {
-	return QueueKeyPrefix(qname) + "completed"
-}
+func CompletedKey(qname string) string { return defaultKeyBuilder.CompletedKey(qname) }
 
 // PausedKey returns a redis key to indicate that the given queue is paused.
-func PausedKey(qname string) string {
-	return QueueKeyPrefix(qname) + "paused"
-}
+func PausedKey(qname string) string { return defaultKeyBuilder.PausedKey(qname) }
 
 // ProcessedTotalKey returns a redis key for total processed count for the given queue.
-func ProcessedTotalKey(qname string) string {
-	return QueueKeyPrefix(qname) + "processed"
-}
+func ProcessedTotalKey(qname string) string { return defaultKeyBuilder.ProcessedTotalKey(qname) }
 
 // FailedTotalKey returns a redis key for total failure count for the given queue.
-func FailedTotalKey(qname string) string {
-	return QueueKeyPrefix(qname) + "failed"
-}
+func FailedTotalKey(qname string) string { return defaultKeyBuilder.FailedTotalKey(qname) }
 
 // ProcessedKey returns a redis key for processed count for the given day for the queue.
-func ProcessedKey(qname string, t time.Time) string {
-	return QueueKeyPrefix(qname) + "processed:" + t.UTC().Format("2006-01-02")
-}
+func ProcessedKey(qname string, t time.Time) string { return defaultKeyBuilder.ProcessedKey(qname, t) }
 
 // FailedKey returns a redis key for failure count for the given day for the queue.
-func FailedKey(qname string, t time.Time) string {
-	return QueueKeyPrefix(qname) + "failed:" + t.UTC().Format("2006-01-02")
-}
+func FailedKey(qname string, t time.Time) string { return defaultKeyBuilder.FailedKey(qname, t) }
 
 // ServerInfoKey returns a redis key for process info.
 func ServerInfoKey(hostname string, pid int, serverID string) string {
@@ -198,38 +307,26 @@ func SchedulerHistoryKey(entryID string) string {
 
 // UniqueKey returns a redis key with the given type, payload, and queue name.
 func UniqueKey(qname, tasktype string, payload []byte) string {
-	if payload == nil {
-		return QueueKeyPrefix(qname) + "unique:" + tasktype + ":"
-	}
-	checksum := md5.Sum(payload)
-	return QueueKeyPrefix(qname) + "unique:" + tasktype + ":" + hex.EncodeToString(checksum[:])
+	return defaultKeyBuilder.UniqueKey(qname, tasktype, payload)
 }
 
 // GroupKeyPrefix returns a prefix for group key.
-func GroupKeyPrefix(qname string) string {
-	return QueueKeyPrefix(qname) + "g:"
-}
+func GroupKeyPrefix(qname string) string { return defaultKeyBuilder.GroupKeyPrefix(qname) }
 
 // GroupKey returns a redis key used to group tasks belong in the same group.
-func GroupKey(qname, gkey string) string {
-	return GroupKeyPrefix(qname) + gkey
-}
+func GroupKey(qname, gkey string) string { return defaultKeyBuilder.GroupKey(qname, gkey) }
 
 // AggregationSetKey returns a redis key used for an aggregation set.
 func AggregationSetKey(qname, gname, setID string) string {
-	return GroupKey(qname, gname) + ":" + setID
+	return defaultKeyBuilder.AggregationSetKey(qname, gname, setID)
 }
 
 // AllGroups return a redis key used to store all group keys used in a given queue.
-func AllGroups(qname string) string {
-	return QueueKeyPrefix(qname) + "groups"
-}
+func AllGroups(qname string) string { return defaultKeyBuilder.AllGroups(qname) }
 
 // AllAggregationSets returns a redis key used to store all aggregation sets (set of tasks staged to be aggregated)
 // in a given queue.
-func AllAggregationSets(qname string) string {
-	return QueueKeyPrefix(qname) + "aggregation_sets"
-}
+func AllAggregationSets(qname string) string { return defaultKeyBuilder.AllAggregationSets(qname) }
 
 // TaskMessage is the internal representation of a task with additional metadata fields.
 // Serialized data of this type gets written to redis.

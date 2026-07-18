@@ -45,6 +45,7 @@ type aggregator struct {
 type aggregatorParams struct {
 	logger          *log.Logger
 	broker          base.Broker
+	keys            base.KeyBuilder
 	queues          []string
 	gracePeriod     time.Duration
 	maxDelay        time.Duration
@@ -69,7 +70,7 @@ func newAggregator(params aggregatorParams) *aggregator {
 	return &aggregator{
 		logger:      params.logger,
 		broker:      params.broker,
-		client:      &Client{broker: params.broker},
+		client:      &Client{broker: params.broker, keys: params.keys},
 		done:        make(chan struct{}),
 		queues:      params.queues,
 		gracePeriod: params.gracePeriod,

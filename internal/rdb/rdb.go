@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq/aredis"
 	"github.com/hibiken/asynq/internal/base"
 	"github.com/hibiken/asynq/internal/errors"
 	"github.com/hibiken/asynq/internal/timeutil"
-	"github.com/hibiken/asynq/aredis"
 	"github.com/spf13/cast"
 )
 
@@ -29,14 +29,21 @@ const LeaseDuration = 30 * time.Second
 type RDB struct {
 	client          aredis.Client
 	clock           timeutil.Clock
+	keys            base.KeyBuilder
 	queuesPublished sync.Map
 }
 
 // NewRDB returns a new instance of RDB.
 func NewRDB(client aredis.Client) *RDB {
+	return NewRDBWithKeyBuilder(client, base.NewKeyBuilder(nil))
+}
+
+// NewRDBWithKeyBuilder returns a new RDB using keys for queue-scoped Redis keys.
+func NewRDBWithKeyBuilder(client aredis.Client, keys base.KeyBuilder) *RDB {
 	return &RDB{
 		client: client,
 		clock:  timeutil.NewRealClock(),
+		keys:   keys,
 	}
 }
 
@@ -121,8 +128,8 @@ func (r *RDB) Enqueue(ctx context.Context, msg *base.TaskMessage) error {
 		r.queuesPublished.Store(msg.Queue, true)
 	}
 	keys := []string{
-		base.TaskKey(msg.Queue, msg.ID),
-		base.PendingKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.PendingKey(msg.Queue),
 	}
 	argv := []interface{}{
 		encoded,
@@ -210,15 +217,15 @@ func (r *RDB) BatchEnqueue(ctx context.Context, items []base.BatchEnqueueItem) (
 
 		if item.ProcessAt.IsZero() {
 			keys := []string{
-				base.TaskKey(item.Msg.Queue, item.Msg.ID),
-				base.PendingKey(item.Msg.Queue),
+				r.keys.TaskKey(item.Msg.Queue, item.Msg.ID),
+				r.keys.PendingKey(item.Msg.Queue),
 			}
 			argv := []interface{}{encoded, item.Msg.ID, now}
 			enqueueCmd.RunPipe(ctx, pipe, keys, argv...)
 		} else {
 			keys := []string{
-				base.TaskKey(item.Msg.Queue, item.Msg.ID),
-				base.ScheduledKey(item.Msg.Queue),
+				r.keys.TaskKey(item.Msg.Queue, item.Msg.ID),
+				r.keys.ScheduledKey(item.Msg.Queue),
 			}
 			argv := []interface{}{encoded, item.ProcessAt.Unix(), item.Msg.ID}
 			scheduleCmd.RunPipe(ctx, pipe, keys, argv...)
@@ -299,8 +306,8 @@ func (r *RDB) EnqueueUnique(ctx context.Context, msg *base.TaskMessage, ttl time
 	}
 	keys := []string{
 		msg.UniqueKey,
-		base.TaskKey(msg.Queue, msg.ID),
-		base.PendingKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.PendingKey(msg.Queue),
 	}
 	argv := []interface{}{
 		msg.ID,
@@ -357,15 +364,15 @@ func (r *RDB) Dequeue(qnames ...string) (msg *base.TaskMessage, leaseExpirationT
 	var op errors.Op = "rdb.Dequeue"
 	for _, qname := range qnames {
 		keys := []string{
-			base.PendingKey(qname),
-			base.PausedKey(qname),
-			base.ActiveKey(qname),
-			base.LeaseKey(qname),
+			r.keys.PendingKey(qname),
+			r.keys.PausedKey(qname),
+			r.keys.ActiveKey(qname),
+			r.keys.LeaseKey(qname),
 		}
 		leaseExpirationTime = r.clock.Now().Add(LeaseDuration)
 		argv := []interface{}{
 			leaseExpirationTime.Unix(),
-			base.TaskKeyPrefix(qname),
+			r.keys.TaskKeyPrefix(qname),
 		}
 		res, err := dequeueCmd.Run(context.Background(), r.client, keys, argv...)
 		if err == aredis.ErrNil {
@@ -460,11 +467,11 @@ func (r *RDB) Done(ctx context.Context, msg *base.TaskMessage) error {
 	now := r.clock.Now()
 	expireAt := now.Add(statsTTL)
 	keys := []string{
-		base.ActiveKey(msg.Queue),
-		base.LeaseKey(msg.Queue),
-		base.TaskKey(msg.Queue, msg.ID),
-		base.ProcessedKey(msg.Queue, now),
-		base.ProcessedTotalKey(msg.Queue),
+		r.keys.ActiveKey(msg.Queue),
+		r.keys.LeaseKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.ProcessedKey(msg.Queue, now),
+		r.keys.ProcessedTotalKey(msg.Queue),
 	}
 	argv := []interface{}{
 		msg.ID,
@@ -567,12 +574,12 @@ func (r *RDB) MarkAsComplete(ctx context.Context, msg *base.TaskMessage) error {
 		return errors.E(op, errors.Unknown, fmt.Sprintf("cannot encode message: %v", err))
 	}
 	keys := []string{
-		base.ActiveKey(msg.Queue),
-		base.LeaseKey(msg.Queue),
-		base.CompletedKey(msg.Queue),
-		base.TaskKey(msg.Queue, msg.ID),
-		base.ProcessedKey(msg.Queue, now),
-		base.ProcessedTotalKey(msg.Queue),
+		r.keys.ActiveKey(msg.Queue),
+		r.keys.LeaseKey(msg.Queue),
+		r.keys.CompletedKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.ProcessedKey(msg.Queue, now),
+		r.keys.ProcessedTotalKey(msg.Queue),
 	}
 	argv := []interface{}{
 		msg.ID,
@@ -610,10 +617,10 @@ return redis.status_reply("OK")`)
 func (r *RDB) Requeue(ctx context.Context, msg *base.TaskMessage) error {
 	var op errors.Op = "rdb.Requeue"
 	keys := []string{
-		base.ActiveKey(msg.Queue),
-		base.LeaseKey(msg.Queue),
-		base.PendingKey(msg.Queue),
-		base.TaskKey(msg.Queue, msg.ID),
+		r.keys.ActiveKey(msg.Queue),
+		r.keys.LeaseKey(msg.Queue),
+		r.keys.PendingKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
 	}
 	return r.runScript(ctx, op, requeueCmd, keys, msg.ID)
 }
@@ -656,9 +663,9 @@ func (r *RDB) AddToGroup(ctx context.Context, msg *base.TaskMessage, groupKey st
 		r.queuesPublished.Store(msg.Queue, true)
 	}
 	keys := []string{
-		base.TaskKey(msg.Queue, msg.ID),
-		base.GroupKey(msg.Queue, groupKey),
-		base.AllGroups(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.GroupKey(msg.Queue, groupKey),
+		r.keys.AllGroups(msg.Queue),
 	}
 	argv := []interface{}{
 		encoded,
@@ -721,10 +728,10 @@ func (r *RDB) AddToGroupUnique(ctx context.Context, msg *base.TaskMessage, group
 		r.queuesPublished.Store(msg.Queue, true)
 	}
 	keys := []string{
-		base.TaskKey(msg.Queue, msg.ID),
-		base.GroupKey(msg.Queue, groupKey),
-		base.AllGroups(msg.Queue),
-		base.UniqueKey(msg.Queue, msg.Type, msg.Payload),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.GroupKey(msg.Queue, groupKey),
+		r.keys.AllGroups(msg.Queue),
+		r.keys.UniqueKey(msg.Queue, msg.Type, msg.Payload),
 	}
 	argv := []interface{}{
 		encoded,
@@ -781,8 +788,8 @@ func (r *RDB) Schedule(ctx context.Context, msg *base.TaskMessage, processAt tim
 		r.queuesPublished.Store(msg.Queue, true)
 	}
 	keys := []string{
-		base.TaskKey(msg.Queue, msg.ID),
-		base.ScheduledKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.ScheduledKey(msg.Queue),
 	}
 	argv := []interface{}{
 		encoded,
@@ -844,8 +851,8 @@ func (r *RDB) ScheduleUnique(ctx context.Context, msg *base.TaskMessage, process
 	}
 	keys := []string{
 		msg.UniqueKey,
-		base.TaskKey(msg.Queue, msg.ID),
-		base.ScheduledKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.ScheduledKey(msg.Queue),
 	}
 	argv := []interface{}{
 		msg.ID,
@@ -928,14 +935,14 @@ func (r *RDB) Retry(ctx context.Context, msg *base.TaskMessage, processAt time.T
 	}
 	expireAt := now.Add(statsTTL)
 	keys := []string{
-		base.TaskKey(msg.Queue, msg.ID),
-		base.ActiveKey(msg.Queue),
-		base.LeaseKey(msg.Queue),
-		base.RetryKey(msg.Queue),
-		base.ProcessedKey(msg.Queue, now),
-		base.FailedKey(msg.Queue, now),
-		base.ProcessedTotalKey(msg.Queue),
-		base.FailedTotalKey(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.ActiveKey(msg.Queue),
+		r.keys.LeaseKey(msg.Queue),
+		r.keys.RetryKey(msg.Queue),
+		r.keys.ProcessedKey(msg.Queue, now),
+		r.keys.FailedKey(msg.Queue, now),
+		r.keys.ProcessedTotalKey(msg.Queue),
+		r.keys.FailedTotalKey(msg.Queue),
 	}
 	argv := []interface{}{
 		msg.ID,
@@ -1028,15 +1035,15 @@ func (r *RDB) Archive(ctx context.Context, msg *base.TaskMessage, errMsg string)
 	cutoff := now.AddDate(0, 0, -archivedExpirationInDays)
 	expireAt := now.Add(statsTTL)
 	keys := []string{
-		base.TaskKey(msg.Queue, msg.ID),
-		base.ActiveKey(msg.Queue),
-		base.LeaseKey(msg.Queue),
-		base.ArchivedKey(msg.Queue),
-		base.ProcessedKey(msg.Queue, now),
-		base.FailedKey(msg.Queue, now),
-		base.ProcessedTotalKey(msg.Queue),
-		base.FailedTotalKey(msg.Queue),
-		base.TaskKeyPrefix(msg.Queue),
+		r.keys.TaskKey(msg.Queue, msg.ID),
+		r.keys.ActiveKey(msg.Queue),
+		r.keys.LeaseKey(msg.Queue),
+		r.keys.ArchivedKey(msg.Queue),
+		r.keys.ProcessedKey(msg.Queue, now),
+		r.keys.FailedKey(msg.Queue, now),
+		r.keys.ProcessedTotalKey(msg.Queue),
+		r.keys.FailedTotalKey(msg.Queue),
+		r.keys.TaskKeyPrefix(msg.Queue),
 	}
 	argv := []interface{}{
 		msg.ID,
@@ -1115,10 +1122,10 @@ func (r *RDB) forward(delayedKey, pendingKey, taskKeyPrefix, groupKeyPrefix stri
 // forwardAll checks for tasks in scheduled/retry state that are ready to be run, and updates
 // their state to "pending" or "aggregating".
 func (r *RDB) forwardAll(qname string) (err error) {
-	delayedKeys := []string{base.ScheduledKey(qname), base.RetryKey(qname)}
-	pendingKey := base.PendingKey(qname)
-	taskKeyPrefix := base.TaskKeyPrefix(qname)
-	groupKeyPrefix := base.GroupKeyPrefix(qname)
+	delayedKeys := []string{r.keys.ScheduledKey(qname), r.keys.RetryKey(qname)}
+	pendingKey := r.keys.PendingKey(qname)
+	taskKeyPrefix := r.keys.TaskKeyPrefix(qname)
+	groupKeyPrefix := r.keys.GroupKeyPrefix(qname)
 	for _, delayedKey := range delayedKeys {
 		n := 1
 		for n != 0 {
@@ -1134,7 +1141,7 @@ func (r *RDB) forwardAll(qname string) (err error) {
 // ListGroups returns a list of all known groups in the given queue.
 func (r *RDB) ListGroups(qname string) ([]string, error) {
 	var op errors.Op = "RDB.ListGroups"
-	groups, err := r.client.SMembers(context.Background(), base.AllGroups(qname))
+	groups, err := r.client.SMembers(context.Background(), r.keys.AllGroups(qname))
 	if err != nil {
 		return nil, errors.E(op, errors.Unknown, &errors.RedisCommandError{Command: "smembers", Err: err})
 	}
@@ -1240,10 +1247,10 @@ func (r *RDB) AggregationCheck(qname, gname string, t time.Time, gracePeriod, ma
 	aggregationSetID := uuid.NewString()
 	expireTime := r.clock.Now().Add(aggregationTimeout)
 	keys := []string{
-		base.GroupKey(qname, gname),
-		base.AggregationSetKey(qname, gname, aggregationSetID),
-		base.AllAggregationSets(qname),
-		base.AllGroups(qname),
+		r.keys.GroupKey(qname, gname),
+		r.keys.AggregationSetKey(qname, gname, aggregationSetID),
+		r.keys.AllAggregationSets(qname),
+		r.keys.AllGroups(qname),
 	}
 	argv := []interface{}{
 		maxSize,
@@ -1291,9 +1298,9 @@ return msgs
 func (r *RDB) ReadAggregationSet(qname, gname, setID string) ([]*base.TaskMessage, time.Time, error) {
 	var op errors.Op = "RDB.ReadAggregationSet"
 	ctx := context.Background()
-	aggSetKey := base.AggregationSetKey(qname, gname, setID)
+	aggSetKey := r.keys.AggregationSetKey(qname, gname, setID)
 	res, err := readAggregationSetCmd.Run(ctx, r.client,
-		[]string{aggSetKey}, base.TaskKeyPrefix(qname))
+		[]string{aggSetKey}, r.keys.TaskKeyPrefix(qname))
 	if err != nil {
 		return nil, time.Time{}, errors.E(op, errors.Unknown, fmt.Sprintf("redis eval error: %v", err))
 	}
@@ -1309,7 +1316,7 @@ func (r *RDB) ReadAggregationSet(qname, gname, setID string) ([]*base.TaskMessag
 		}
 		msgs = append(msgs, msg)
 	}
-	deadlineUnix, err := r.client.ZScore(ctx, base.AllAggregationSets(qname), aggSetKey)
+	deadlineUnix, err := r.client.ZScore(ctx, r.keys.AllAggregationSets(qname), aggSetKey)
 	if err != nil {
 		return nil, time.Time{}, errors.E(op, errors.Unknown, &errors.RedisCommandError{Command: "zscore", Err: err})
 	}
@@ -1341,10 +1348,10 @@ return redis.status_reply("OK")
 func (r *RDB) DeleteAggregationSet(ctx context.Context, qname, gname, setID string) error {
 	var op errors.Op = "RDB.DeleteAggregationSet"
 	keys := []string{
-		base.AggregationSetKey(qname, gname, setID),
-		base.AllAggregationSets(qname),
+		r.keys.AggregationSetKey(qname, gname, setID),
+		r.keys.AllAggregationSets(qname),
 	}
-	return r.runScript(ctx, op, deleteAggregationSetCmd, keys, base.TaskKeyPrefix(qname))
+	return r.runScript(ctx, op, deleteAggregationSetCmd, keys, r.keys.TaskKeyPrefix(qname))
 }
 
 // KEYS[1] -> asynq:{<qname>}:aggregation_sets
@@ -1370,7 +1377,7 @@ return redis.status_reply("OK")
 func (r *RDB) ReclaimStaleAggregationSets(qname string) error {
 	var op errors.Op = "RDB.ReclaimStaleAggregationSets"
 	return r.runScript(context.Background(), op, reclaimStateAggregationSetsCmd,
-		[]string{base.AllAggregationSets(qname)}, r.clock.Now().Unix())
+		[]string{r.keys.AllAggregationSets(qname)}, r.clock.Now().Unix())
 }
 
 // KEYS[1] -> asynq:{<qname>}:completed
@@ -1405,10 +1412,10 @@ func (r *RDB) DeleteExpiredCompletedTasks(qname string, batchSize int) error {
 // batch size. It reports the number of tasks deleted.
 func (r *RDB) deleteExpiredCompletedTasks(qname string, batchSize int) (int64, error) {
 	var op errors.Op = "rdb.DeleteExpiredCompletedTasks"
-	keys := []string{base.CompletedKey(qname)}
+	keys := []string{r.keys.CompletedKey(qname)}
 	argv := []interface{}{
 		r.clock.Now().Unix(),
-		base.TaskKeyPrefix(qname),
+		r.keys.TaskKeyPrefix(qname),
 		batchSize,
 	}
 	res, err := deleteExpiredCompletedTasksCmd.Run(context.Background(), r.client, keys, argv...)
@@ -1444,8 +1451,8 @@ func (r *RDB) ListLeaseExpired(cutoff time.Time, qnames ...string) ([]*base.Task
 	var msgs []*base.TaskMessage
 	for _, qname := range qnames {
 		res, err := listLeaseExpiredCmd.Run(context.Background(), r.client,
-			[]string{base.LeaseKey(qname)},
-			cutoff.Unix(), base.TaskKeyPrefix(qname))
+			[]string{r.keys.LeaseKey(qname)},
+			cutoff.Unix(), r.keys.TaskKeyPrefix(qname))
 		if err != nil {
 			return nil, errors.E(op, errors.Internal, fmt.Sprintf("redis eval error: %v", err))
 		}
@@ -1474,7 +1481,7 @@ func (r *RDB) ExtendLease(qname string, ids ...string) (expirationTime time.Time
 	}
 	// Use XX option to only update elements that already exist; Don't add new elements
 	// TODO: Consider adding GT option to ensure we only "extend" the lease. Ceveat is that GT is supported from redis v6.2.0 or above.
-		_, err = r.client.ZAddXX(context.Background(), base.LeaseKey(qname), zs...)
+	_, err = r.client.ZAddXX(context.Background(), r.keys.LeaseKey(qname), zs...)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -1572,7 +1579,7 @@ func (r *RDB) WriteSchedulerEntries(schedulerID string, entries []*base.Schedule
 	}
 	exp := r.clock.Now().Add(ttl).UTC()
 	key := base.SchedulerEntriesKey(schedulerID)
-		_, err := r.client.ZAdd(ctx, base.AllSchedulers, aredis.Z{Score: float64(exp.Unix()), Member: key})
+	_, err := r.client.ZAdd(ctx, base.AllSchedulers, aredis.Z{Score: float64(exp.Unix()), Member: key})
 	if err != nil {
 		return errors.E(op, errors.Unknown, &errors.RedisCommandError{Command: "zadd", Err: err})
 	}
@@ -1661,7 +1668,7 @@ func (r *RDB) ClearSchedulerHistory(entryID string) error {
 func (r *RDB) WriteResult(qname, taskID string, data []byte) (int, error) {
 	var op errors.Op = "rdb.WriteResult"
 	ctx := context.Background()
-	taskKey := base.TaskKey(qname, taskID)
+	taskKey := r.keys.TaskKey(qname, taskID)
 	if _, err := r.client.HSet(ctx, taskKey, "result", data); err != nil {
 		return 0, errors.E(op, errors.Unknown, &errors.RedisCommandError{Command: "hset", Err: err})
 	}
